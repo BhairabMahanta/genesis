@@ -28,6 +28,7 @@ import {
   List,
   X,
   ArrowUpDown,
+  RefreshCw,
 } from 'lucide-react';
 import { NotificationDropdown } from '@/features/notifications/components/NotificationDropdown';
 import { ExecutiveMetrics } from './ExecutiveMetrics';
@@ -199,6 +200,15 @@ export function HomeClient({ initialWorkspaces }: HomeClientProps) {
 
           {/* Right Header Navigation & Actions */}
           <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => router.push('/sync')}
+              className="h-9 rounded-xl gap-2 text-xs border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs text-slate-700 dark:text-slate-300"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Sync</span>
+            </Button>
             <NotificationDropdown />
 
             {/* User Profile */}

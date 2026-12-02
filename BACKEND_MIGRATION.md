@@ -4,7 +4,7 @@
 
 **Last updated:** 2026-10-20
 
-**Reference:** `legacy/genesis-java/` (read-only). Do not modify the Java tree; use it only to confirm behaviour.
+**Reference:** `apps/api/db/migrations/baseline/` for the V1–V8 baseline SQL. The legacy Java tree has been removed from this repository.
 
 **Target:** `apps/api/` (Hono + Prisma + PostgreSQL).
 
@@ -13,7 +13,7 @@
 ## 1. Outcome
 
 - PostgreSQL is the only persistence backend. The in-memory store has been deleted; there is no fallback path.
-- The database schema remains owned by the legacy Flyway migrations `V1`–`V8`. Prisma is a typed query client, not the migration authority.
+- The database schema is owned by the baseline SQL migrations `V1`–`V8` (`apps/api/db/migrations/baseline`) plus TypeScript-owned `V9+`. Prisma is a typed query client, not the migration authority.
 - Every service and route handler uses async Prisma queries.
 - The frontend no longer has a mock mode. It always authenticates and reads/writes the real API.
 - The API refuses to start without `DATABASE_URL` and reports `503 DOWN` when the database is unreachable.
@@ -28,7 +28,7 @@
 |---|---|
 | HTTP | Hono 4 (`src/app.ts`) |
 | Persistence | Prisma 5 + PostgreSQL |
-| Schema | Legacy Flyway `V1`–`V8` (`legacy/genesis-java/genesis-api/src/main/resources/db/migration`) |
+| Schema | Baseline SQL `V1`–`V8` (`apps/api/db/migrations/baseline`) + `V9+` (`apps/api/db/migrations`) |
 | Auth | `jose` HS256 access tokens + rotating refresh tokens (`refresh_tokens`) |
 | Passwords | `bcryptjs` |
 | Validation | Zod schemas per domain in `src/schemas/` |
@@ -167,7 +167,7 @@ Delivery:
 |---|---|
 | API TypeScript (`pnpm --filter @genesis/api typecheck`) | Pass |
 | Web TypeScript (`pnpm --filter @genesis/web exec tsc --noEmit`) | Pass |
-| Production build (`pnpm build`) | Pass (`NEXT_PUBLIC_API_URL`/`INTERNAL_API_URL` set; `NEXT_STANDALONE=false` on this Windows host; Docker keeps standalone) |
+| Production build (`pnpm build`) | Pass (`NEXT_PUBLIC_API_URL`/`INTERNAL_API_URL` set; `NEXT_STANDALONE=false` on this Windows host) |
 | Built API production-mode startup (`NODE_ENV=production`, port 8100) | `/api/health` UP, database true |
 | API integration suite (`pnpm --filter @genesis/api test`) | 10/10 pass |
 | Dev launcher (`pnpm dev`) | API `8099` + web `3000`, `[BACKEND]`/`[FRONTEND]` logs, `/api/health` UP |

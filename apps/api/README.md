@@ -96,7 +96,7 @@ Key facts:
 | HTTP framework | Hono 4 |
 | Runtime | Node.js 20+, TypeScript ESM (`tsx` in development) |
 | Persistence | Prisma 5 + PostgreSQL 15+ |
-| Schema authority | Legacy Flyway SQL `V1`–`V8`; Prisma is a typed client only |
+| Schema authority | Baseline SQL `V1`–`V8` (`apps/api/db/migrations/baseline`) + `V9+`; Prisma is a typed client only |
 | Auth | JWT HS256 access tokens (`jose`) + rotating opaque refresh tokens |
 | Passwords | `bcryptjs` cost 12, with a scrypt fallback if bcrypt is unavailable |
 | Validation | Zod schemas per domain |
@@ -109,7 +109,7 @@ Key facts:
 
 The API's job is deliberately narrow: authenticate, validate, persist, enforce workspace access, process documents, generate recommendations/exports, and push notifications. It does not render UI or run a separate worker process.
 
-The Java/Spring project under `legacy/genesis-java/` is a read-only behavioural reference. The TypeScript API in this directory is the active backend; do not modify the Java tree.
+The legacy Java/Spring project has been removed. The TypeScript API in this directory is the active backend. The baseline SQL it depends on lives in `apps/api/db/migrations/baseline/`.
 
 ---
 
@@ -206,10 +206,10 @@ At import time:
 
 ### 4.3 Database schema
 
-The schema is **not** managed by Prisma migrations. Apply the legacy Flyway files in order:
+The schema is **not** managed by Prisma migrations. Apply the baseline SQL files in order:
 
 ```text
-legacy/genesis-java/genesis-api/src/main/resources/db/migration/V1__baseline.sql
+apps/api/db/migrations/baseline/V1__baseline.sql
 ...
 V8__wsd_annotation_document_id.sql
 ```
@@ -1690,7 +1690,7 @@ The web app keeps its own feature contracts (`*.contracts.ts`) that mirror the b
 ### 10.10 Environment split
 
 - `NEXT_PUBLIC_API_URL` is inlined into the browser bundle. It is used by the STOMP client and share URLs.
-- `INTERNAL_API_URL` is server-only and is used by Server Actions, RSC `serverFetch`, middleware refresh, the export proxy, and end-session. In Docker this can point at a compose service name; locally it defaults to the public URL.
+- `INTERNAL_API_URL` is server-only and is used by Server Actions, RSC `serverFetch`, middleware refresh, the export proxy, and end-session. Locally it defaults to the public URL; set it when the frontend server and API run on different hosts.
 - The API's CORS allow-list must include the browser origin because STOMP is browser-originated (and so any future direct browser API call will work).
 
 ### 10.11 End-to-end trace: creating a workspace
@@ -1935,7 +1935,7 @@ These are real behaviours, not TODOs invented for the README. Most are acceptabl
 | Change business rules | `src/services/<domain>.service.ts` |
 | Change request validation or response fields | `src/schemas/<domain>.schemas.ts` (and the web `*.contracts.ts`) |
 | Change a database query or cascade | `src/store/prisma.ts` |
-| Change the schema | Legacy Flyway SQL; then regenerate Prisma and update `schema.prisma` |
+| Change the schema | Add the next SQL migration in `apps/api/db/migrations/`; then regenerate Prisma and update `schema.prisma` |
 | Change auth/token behaviour | `src/services/auth.service.ts`, `src/services/refresh-token.service.ts`, `src/lib/jwt.ts` |
 | Change tokenization | `src/services/tokenizer/` |
 | Change CoNLL parsing/export | `src/services/conll-parser.ts`, `conll-exporter.ts`, `import.service.ts` |
@@ -1952,4 +1952,4 @@ These are real behaviours, not TODOs invented for the README. Most are acceptabl
 
 - [`../../SETUP.md`](../../SETUP.md) — full local setup, database bootstrap, ports, troubleshooting.
 - [`../../BACKEND_MIGRATION.md`](../../BACKEND_MIGRATION.md) — parity notes, validation evidence, deferred hardening.
-- [`../../legacy/genesis-java/`](../../legacy/genesis-java/) — read-only Java reference implementation.
+- [`apps/api/db/migrations/baseline/`](db/migrations/baseline/) — baseline schema SQL (V1–V8).

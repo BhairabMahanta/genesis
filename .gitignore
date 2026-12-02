@@ -2,7 +2,6 @@
 node_modules
 .pnp
 .pnp.*
-
 # Build outputs
 .next/
 out/
@@ -28,6 +27,8 @@ coverage/
 .env
 .env*.local
 .env.production
+.env.student
+.env.server
 
 # IDE / System
 .DS_Store

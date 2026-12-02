@@ -1,8 +1,9 @@
 import type { NextConfig } from "next";
 
-// Docker images consume the standalone bundle. On Windows accounts without
-// SeCreateSymbolicLinkPrivilege Next's standalone tracing fails with EPERM;
-// `NEXT_STANDALONE=false next build` skips that bundle for local verification.
+// Standalone output is useful for hosted deployments. On Windows accounts
+// without SeCreateSymbolicLinkPrivilege Next's standalone tracing fails with
+// EPERM; `NEXT_STANDALONE=false next build` skips that bundle for local
+// verification.
 const standalone = process.env.NEXT_STANDALONE !== "false";
 
 const nextConfig: NextConfig = {

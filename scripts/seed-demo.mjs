@@ -72,7 +72,7 @@ const post = (body) => ({
 
 const health = await api("/api/health").catch(() => null);
 if (health?.status !== 200) {
-  console.error(`API not reachable at ${API}. Start it first: docker compose up -d --build`);
+  console.error(`API not reachable at ${API}. Start it first: pnpm dev:api`);
   process.exit(1);
 }
 
