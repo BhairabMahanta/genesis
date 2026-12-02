@@ -108,7 +108,11 @@ export async function mergePush(
       WHERE w.id = $1::uuid`,
     [workspaceId, actorId],
   );
-  const isAdmin = roleResult.rows[0]?.role === "ADMIN";
+  const actorRole = roleResult.rows[0]?.role ?? null;
+  if (!actorRole) {
+    throw new SyncHttpError(403, "actor is not a workspace member");
+  }
+  const isAdmin = actorRole === "ADMIN";
 
   const runId = randomUUID();
   await pool.query(
