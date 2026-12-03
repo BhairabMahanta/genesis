@@ -181,8 +181,12 @@ V9+ lives in `apps/api/db/migrations/`.
 ```bash
 cd /home/student/annotation_tool/genesis
 DATABASE_URL=postgresql://student@127.0.0.1:55432/student_genesis \
-  sh scripts/db-migrate.sh
+  node apps/api/scripts/db-migrate.mjs
 ```
+
+The Node runner uses `pg` (already installed) and does not need `sh` or `psql`,
+so it works on Linux, macOS, and Windows PowerShell. `scripts/db-migrate.sh`
+remains as a POSIX fallback only.
 
 ### 4.5 Build and start the sync API
 
@@ -315,6 +319,9 @@ Additional behavior:
 - `pnpm dev` now **fails fast** if PostgreSQL is unreachable; it does not start
   the API and spam 503s. On first run it initializes the cluster via
   `pnpm db:setup`.
+- Migrations run through `apps/api/scripts/db-migrate.mjs` (Node + `pg`); no
+  `sh` or `psql` is required. Windows uses the same path with an existing
+  PostgreSQL and `DATABASE_URL`.
 - The local API exposes `GET /api/sync/health` with:
   `localDatabase`, `remoteProxy`, `remoteUrl`, `remoteSchemaVersion`,
   `remoteError`.
@@ -390,4 +397,5 @@ Never use `docker compose down`, `docker stop`, or any Docker command as rollbac
 | 2026-12-03 | `pg.sh`/`dev.mjs` auto-detect the cluster; `pnpm dev` fails fast if DB is down | yes |
 | 2026-12-03 | Watchdog + user cron (`@reboot`, every 2 min) installed; PG/API recovery tested | yes |
 | 2026-12-03 | `/api/sync/health` + frontend Sync button/status error handling added | yes |
+| 2026-12-03 | Node/`pg` migration runner added; `pnpm dev` no longer needs `sh`/`psql` | yes |
 | 2026-12-03 | Server PostgreSQL + sync API restarted; gautam's stack untouched | yes |

@@ -21,7 +21,7 @@ genesis/
 ├── scripts/
 │   ├── dev.mjs       # Native local launcher (no Docker)
 │   ├── pg.sh         # User-owned PostgreSQL cluster helper
-│   ├── db-migrate.sh # Applies V1-V11 with psql
+│   ├── db-migrate.sh # POSIX fallback (Node runner is used by `pnpm dev`)
 │   └── server/       # start/stop/status for the sync-only API
 ├── apps/api/db/migrations/
 │   ├── baseline/     # V1-V8 (moved out of the deleted legacy Java tree)
@@ -132,7 +132,7 @@ The schema authority is SQL, not Prisma:
 - `apps/api/db/migrations/V9+` — TypeScript-owned migrations, including
   `V10__sync.sql` (sync logs) and `V11__sync_conflict_resolution_text.sql`.
 
-Apply them with `pnpm db:migrate` (uses `psql` and `DATABASE_URL`). Do **not**
+Apply them with `pnpm db:migrate` (Node + `pg`; no `psql`/`sh` required). Do **not**
 use `prisma migrate` or `prisma db push`.
 
 ## Tests and checks
