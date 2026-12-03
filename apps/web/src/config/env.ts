@@ -15,13 +15,12 @@ export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost
 
 /**
  * Base URL for calls that originate INSIDE the deployment — Server Actions,
- * Route Handlers, middleware refresh, and RSC `serverFetch`. In Docker the
- * browser-facing `NEXT_PUBLIC_API_URL` (e.g. `http://localhost:8080`) points at
- * the host and is wrong for container-to-container calls, where the backend is
- * reachable by its compose service name. Set `INTERNAL_API_URL` (e.g.
- * `http://backend:8080`) to override; it falls back to `API_BASE_URL` for local
- * dev and for production deploys where one public URL is reachable from both the
- * browser and the server.
+ * Route Handlers, middleware refresh, and RSC `serverFetch`. When the frontend
+ * server and API run on different hosts, the browser-facing `NEXT_PUBLIC_API_URL`
+ * (e.g. `http://localhost:8080`) can be wrong for server-to-server calls. Set
+ * `INTERNAL_API_URL` (e.g. `http://backend:8080`) to override; it falls back to
+ * `API_BASE_URL` for local dev and for deployments where one public URL is
+ * reachable from both the browser and the server.
  *
  * Not a `NEXT_PUBLIC_` var, so it is never inlined into the client bundle — the
  * internal hostname never leaks to the browser.

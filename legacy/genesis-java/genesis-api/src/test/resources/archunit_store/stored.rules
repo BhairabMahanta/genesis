@@ -1,3 +1,0 @@
-#
-#Sat May 30 23:28:02 IST 2026
-classes\ that\ reside\ outside\ of\ packages\ ['com.genesis.api..',\ 'com.genesis.common..']\ should\ not\ depend\ on\ another\ module's\ repository\ or\ entity\ package=6a418b8b-e266-48aa-a0f3-bd1c20eecf62

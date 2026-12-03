@@ -2,139 +2,124 @@
 
 Guidance for AI coding agents working in this repository.
 
+## Read this first
+
+**Read [`SAFETY.md`](SAFETY.md) before doing anything on the shared VM.**
+Hard rules:
+
+- **Never run `docker`** (no `docker ps`, no `docker compose`, nothing).
+- **Never stop/restart/kill** gautam's Java API (`:8080`), Next.js (`:80`),
+  PostgreSQL, or any process you did not start.
+- **Never bind** `80`, `8080`, `5432`, `22`, or `3389`.
+- **Never run the full app (`pnpm dev`) on the shared VM.** Only
+  `apps/sync-api` runs there.
+- Our paths: repo `/home/student/annotation_tool/genesis`; data
+  `/home/student/.local/share/student-genesis`; ports `8099` (local API),
+  `3000` (local web), `8199` (server sync API), `55432` (our PostgreSQL).
+
 ## Repository
 
-- **Local path:** `D:\GU\Gensi\genesis`
+- **Local path:** `/home/student/annotation_tool/genesis`
 - **GitHub:** `https://github.com/BhairabMahanta/genesis`
-- **Active backend:** `apps/api` — Hono + Prisma + PostgreSQL
-- **Frontend:** `apps/web` — Next.js 15 App Router, React 19, Tailwind CSS v4, shadcn/ui
+- **Active backend:** `apps/api` — Hono + Prisma + PostgreSQL (full local app)
+- **Sync-only server:** `apps/sync-api` — Hono + `pg` (no annotation CRUD)
+- **Frontend:** `apps/web` — Next.js 15 App Router, React 19, Tailwind v4
 - **Shared contracts:** `packages/contracts`
-- **Legacy reference:** `legacy/genesis-java` — Java 21 / Spring Boot; **read-only, never modify**
+- **Legacy Java tree:** removed. Do not recreate or reference it.
+- **Docker:** removed from this repository. Do not reintroduce Dockerfiles,
+  compose files, or Docker bootstrap code.
 
-The TypeScript API is the production backend. PostgreSQL is the only persistence backend.
-The frontend has **no mock/offline mode**; it always authenticates and talks to the real API.
+The schema authority is SQL in `apps/api/db/migrations/`:
+
+- `baseline/V1-V8` — baseline schema
+- `V9+` — TypeScript-owned migrations (`V10__sync.sql`, `V11__sync_conflict_resolution_text.sql`)
+
+Prisma is a typed query client only. Do not use `prisma migrate` or
+`prisma db push`; add the next `V<n>__*.sql` and mirror it in
+`apps/api/prisma/schema.prisma`.
 
 ## Commands
 
-Run from the repository root:
-
 ```bash
-docker compose up -d --build   # backend in Docker: PostgreSQL + migrations + API on :8099
-pnpm dev          # API + web, prefixed logs ([BACKEND] / [FRONTEND])
-pnpm dev:api      # API only
-pnpm dev:web      # web only
-pnpm build        # build all workspaces
-pnpm lint         # workspace lint scripts that exist
-```
-
-Targeted checks:
-
-```bash
-# API integration smoke suite (real PostgreSQL; cleans up its own rows)
+pnpm install
+pnpm db:setup       # user-owned PostgreSQL cluster on :55432 + DB + migrations
+pnpm dev            # full API :8099 + frontend :3000 (local only)
+pnpm dev:api        # API only
+pnpm dev:web        # frontend only
+pnpm db:start       # start the user-owned cluster
+pnpm db:stop        # stop it
+pnpm db:status      # pg_isready
+pnpm db:migrate     # apply V1-V11 with psql
 pnpm --filter @genesis/api test
-
-# Type checks
 pnpm --filter @genesis/api typecheck
+pnpm --filter @genesis/sync-api typecheck
 pnpm --filter @genesis/web exec tsc --noEmit
-
-# Web lint
-pnpm --filter @genesis/web lint
-
-# Prisma client after install / schema sync
-pnpm --filter @genesis/api exec prisma generate
+pnpm build
 ```
+
+Server sync-only:
+
+```bash
+cp .env.server.example .env.server
+pnpm --filter @genesis/sync-api build
+setsid sh scripts/server/start-sync.sh \
+  > "$HOME/.local/state/student-genesis/sync-api.log" 2>&1 < /dev/null &
+echo $! > "$HOME/.local/state/student-genesis/sync-api.pid"
+# Keep PostgreSQL + the sync API alive across logout/reboot:
+sh scripts/server/install-cron.sh
+```
+
+Never run `pnpm dev` on the shared VM.
 
 ## Local runtime
 
 `pnpm dev` runs `scripts/dev.mjs`, which:
 
-- starts Docker Desktop and the `genesis-db` container when `DATABASE_URL` points at `localhost:5432` (`DEV_DOCKER=auto`; the engine is started with `docker desktop start`, then the app is launched as a fallback);
-- removes the UTF-8 BOM that Docker Desktop on Windows writes into `~/.docker/config.json` (it otherwise blocks the next engine start), before any Docker call and every 30 s while running (`scripts/docker-config.mjs`, also `pnpm docker:fix`);
-- applies migrations with `docker compose run --rm migrate` (idempotent);
-- starts the API on **`http://localhost:8099`** and the web app on **`http://localhost:3000`**;
-- sets `NEXT_PUBLIC_API_URL`, `INTERNAL_API_URL`, and `CORS_ALLOWED_ORIGINS` for the children;
-- reads optional `.env.local` / `.env` from the repository root (shell env wins), creating `.env` from `.env.example` if missing;
-- refuses to start when a configured port is occupied instead of letting Next move to `3001`;
-- prefixes child output with `[BACKEND]` / `[FRONTEND]` (`[docker]` / `[seed]` for the bootstrap);
-- waits for `/api/health`, then seeds the `demo` account (`demo` / `Demo@12345`) and the "Hemkosh WSD Demo (Assamese)" workspace; `DEV_SEED_DEMO=false` skips it;
-- stops both processes together.
+- loads `.env.local`, then `.env`;
+- auto-detects `pgdata` (laptop) vs `server-pgdata` (VM) and starts the cluster if `DEV_PG_AUTO=true`;
+- initializes the cluster via `db:setup` on first run;
+- **exits with a clear error if PostgreSQL is still unreachable** (no API 503 spam);
+- applies migrations if `DEV_MIGRATE=true`;
+- starts the full API (`tsx watch src/index.ts`) on `:8099`;
+- starts Next dev on `:3000`;
+- seeds the demo account if `DEV_SEED_DEMO=true`.
 
-Port `8099` is the local default because `0.0.0.0:8080` is commonly occupied by Apache (`PEMHTTPD-x64`) on this machine. The API's raw code default remains `8080` when run outside the launcher.
+No Docker, no compose, no container checks.
 
-Useful endpoints and logs:
+## Sync architecture
 
-- Health: `GET http://localhost:8099/api/health`
-- Terminal `[BACKEND]`: API method, path, status, duration (`API_REQUEST_LOGS`)
-- Terminal `[FRONTEND]`: Next page requests, Server Actions, server-side fetches
-- Browser console `[FRONTEND]`: client route changes, browser `fetch` calls, uncaught errors
+- Local: `apps/api` owns the local PostgreSQL and exposes
+  `/api/sync/health` plus
+  `/api/workspaces/:id/sync/{status,runs,pull,push}`.
+- Server: `apps/sync-api` owns the server PostgreSQL and exposes
+  `/api/sync/{status,snapshot,merge,bootstrap,runs,conflicts}`.
+- The local API calls the server API with `SYNC_REMOTE_URL` +
+  `SYNC_REMOTE_TOKEN`; the server validates `SYNC_TOKEN`.
+- The browser only calls the local API. The server database is never exposed.
+- First push bootstraps the workspace/users/documents/tokens/senses on the
+  server; later pushes send the local user's annotations/rejections.
+- Pull merges the server snapshot into the local DB (last-write-wins, conflicts
+  logged in `sync_conflicts`).
+- The header **Sync** button always calls `/api/sync/health` before opening
+  `/sync`. Local DB/API failures show a Retry card; a down proxy shows
+  “offline” while Push/Pull still attempt the call and report the exact error.
+- Frontend changes are limited to the **Sync** button in the home header and
+  the `/sync` page. Normal annotation UI is unchanged.
 
-Server-side and API logs never appear in the browser console by design. See `SETUP.md` for configuration and troubleshooting.
+## Frontend conventions
 
-## Architecture
+- Feature code stays inside `src/features/<feature>/` (contracts, gateway,
+  actions, components).
+- Gateways imported by server code use `server-only`; browser code goes through
+  Server Actions or route handlers.
+- `src/server/http.ts` is the server-side API client; it reads HttpOnly cookies.
+- `src/middleware.ts` handles proactive refresh and route protection.
+- Do not reintroduce mock mode or Docker-specific frontend config.
 
-```text
-apps/
-├── web/                    Next.js frontend
-│   └── src/
-│       ├── app/            App Router routes + Next route handlers
-│       ├── features/       Feature slices (auth, document, workspace, editor, notifications, ...)
-│       ├── server/         serverFetch, cookies, errors, server-only contracts
-│       ├── config/         validated API URL/environment access
-│       └── components/     shared UI and root providers
-├── api/                    TypeScript API
-│   └── src/
-│       ├── app.ts          Hono app (testable, no listener)
-│       ├── index.ts        HTTP listener / startup
-│       ├── routes/         HTTP layer, one file per domain
-│       ├── services/       business logic
-│       ├── schemas/        Zod validation + DTOs
-│       ├── middleware/     JWT auth, CORS, error envelope, request logging
-│       ├── store/          Prisma persistence and queries
-│       └── lib/            JWT/password helpers
-├── contracts/              Shared Zod schemas and response contracts
-scripts/dev.mjs             Local two-service launcher
-legacy/genesis-java/        Read-only Java/Spring reference
-```
+## Do not reintroduce
 
-API conventions:
-
-- Responses use the legacy `ApiResponse<T>` envelope (`success`, `data`, `message`, optional `fieldErrors`).
-- Request validation belongs in `src/schemas/`; business logic in `src/services/`; Prisma access in `src/store/`.
-- The Hono app is shared by the server and tests; only `src/index.ts` opens a listener.
-- The schema is the legacy Flyway baseline `V1`–`V8` plus TypeScript-owned migrations `V9+` in `apps/api/db/migrations`; `scripts/db-migrate.sh` (the compose `migrate` service) applies both and tracks them. Prisma is a typed query client only — do **not** use `prisma migrate` or `prisma db push`. To change the schema, add the next `V<n>__*.sql` and mirror it in `apps/api/prisma/schema.prisma`.
-- Notifications use persisted rows plus SockJS xhr-polling and a minimal STOMP broker. Native WebSocket is intentionally not implemented.
-
-Web conventions:
-
-- Feature code stays inside `src/features/<feature>/` (contracts, gateway, actions, components).
-- Gateways imported by server code use `server-only`; browser code should go through Server Actions or route handlers rather than calling the API directly.
-- `src/server/http.ts` is the server-side API client; it reads HttpOnly cookies and handles session expiry.
-- `src/middleware.ts` performs proactive refresh and route protection.
-- `NEXT_PUBLIC_*` values are inlined at build time; restart the dev server after changing them.
-
-## Do not reintroduce mock mode
-
-Mock mode was removed as part of the Java → TypeScript/real-API migration:
-
-- `apps/web/src/server/mock-data.ts` is deleted.
-- `IS_MOCK_MODE` / `NEXT_PUBLIC_MOCK_MODE` and all mock branches/imports are gone.
-- The frontend always reads and writes the real API.
-
-A remote feature commit that extended mock mode (`0a19be9`) was intentionally dropped during the 2026-10-20 merge. A branch that reintroduces `IS_MOCK_MODE`, `mock-data.ts`, or mock gateway branches is incompatible with the current architecture.
-
-## Documentation map
-
-- `README.md` — monorepo overview, quick start, configuration
-- `SETUP.md` — full local setup, schema application, ports, logs, troubleshooting
-- `BACKEND_MIGRATION.md` — migration outcomes, endpoint coverage, validation evidence, deferred hardening
-
-## Deferred hardening
-
-These do not block current functional flows:
-
-1. NER/POS tag mutation authorization (global tag create/delete and tag deletion).
-2. Optional native WebSocket transport.
-3. Optional durable/retry processing for tokenization.
-4. Production Cloudinary credential validation.
-
-See `BACKEND_MIGRATION.md` §8 for details.
+- Docker or `docker compose`
+- `legacy/genesis-java`
+- Mock/offline mode
+- A second API base URL baked into the browser bundle for the sync server
+- Direct local-to-server database connections

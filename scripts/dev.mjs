@@ -1,20 +1,24 @@
 #!/usr/bin/env node
 /**
- * Local development launcher.
+ * Local development launcher (no Docker).
  *
  * `pnpm dev`            -> API + web, prefixed logs, fixed ports
  * `pnpm dev:api`        -> API only
  * `pnpm dev:web`        -> web only
  *
+ * Database: a user-owned PostgreSQL cluster on 127.0.0.1:55432, managed by
+ * `scripts/pg.sh` (init/start/stop). Set DEV_PG_AUTO=false to manage it
+ * yourself, and DEV_MIGRATE=false to skip migrations on startup.
+ *
  * Reads optional `.env.local` / `.env` files from the repository root.
  * Existing process environment variables always win over file values.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { dockerConfigPath, repairDockerConfig } from "./docker-config.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const mode = process.argv[2] ?? "all";
@@ -56,7 +60,6 @@ const apiPort = process.env.API_PORT ?? "8099";
 const webPort = process.env.WEB_PORT ?? "3000";
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? `http://localhost:${apiPort}`;
 const internalApiUrl = process.env.INTERNAL_API_URL ?? apiUrl;
-// The API we start ourselves always listens here, whatever NEXT_PUBLIC_API_URL says.
 const localApiUrl = `http://localhost:${apiPort}`;
 
 const baseEnv = {
@@ -67,28 +70,38 @@ const baseEnv = {
   CORS_ALLOWED_ORIGINS:
     process.env.CORS_ALLOWED_ORIGINS ??
     `http://localhost:${webPort},http://127.0.0.1:${webPort}`,
-  // Local disk is the safe development default; set STORAGE_PROVIDER=cloudinary
-  // in `.env` to exercise the Cloudinary path.
   STORAGE_PROVIDER: process.env.STORAGE_PROVIDER ?? "local",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 
 if (!baseEnv.DATABASE_URL && !baseEnv.DB_URL) {
-  baseEnv.DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/genesis";
+  baseEnv.DATABASE_URL = "postgresql://student@127.0.0.1:55432/student_genesis";
 }
 if (!baseEnv.JWT_SECRET) {
   baseEnv.JWT_SECRET = "dev-only-insecure-secret-min-32-chars-long!!";
 }
 
+// The managed cluster is always on 55432. The API URL may point elsewhere
+// (external DB); `databaseReachable()` uses the URL's host/port.
+baseEnv.PGPORT = process.env.PGPORT ?? "55432";
+try {
+  const database = new URL(baseEnv.DATABASE_URL);
+  baseEnv.PGDATABASE =
+    process.env.PGDATABASE ?? (database.pathname.replace(/^\//, "") || "student_genesis");
+} catch {
+  baseEnv.PGDATABASE = process.env.PGDATABASE ?? "student_genesis";
+}
+baseEnv.PGDATA_DIR = process.env.PGDATA_DIR ?? resolvePgDataDir();
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function docker(args, { timeout = 0 } = {}) {
-  const result = spawnSync("docker", args, {
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
     cwd: root,
     env: baseEnv,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout,
+    ...options,
   });
   const stdout = (result.stdout ?? "").trim();
   const stderr = (result.stderr ?? "").trim();
@@ -100,163 +113,126 @@ function docker(args, { timeout = 0 } = {}) {
   };
 }
 
-function containerStatus(name) {
-  const result = docker([
-    "inspect",
-    "-f",
-    "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}",
-    name,
-  ]);
-  return result.ok ? result.stdout : null;
+function warn(message) {
+  console.warn(`[dev] ${message}`);
 }
 
-// Auto-start the compose database only when DATABASE_URL points at the local
-// compose port. A remote or non-default database is used as-is.
 function usesLocalDatabase() {
   try {
     const url = new URL(baseEnv.DATABASE_URL);
-    const port = url.port || "5432";
-    return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname) && port === "5432";
+    return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
   } catch {
     return false;
   }
 }
 
-function dockerEnabled() {
-  const setting = (process.env.DEV_DOCKER ?? "auto").toLowerCase();
-  if (["false", "0", "no", "off"].includes(setting)) return false;
-  if (["true", "1", "yes", "on"].includes(setting)) return true;
-  return usesLocalDatabase();
-}
-
-function warn(message) {
-  console.warn(`[dev] ${message}`);
-}
-
-function dockerDesktopPath() {
-  if (process.platform === "win32") {
-    const candidates = [
-      path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Docker", "Docker", "Docker Desktop.exe"),
-      path.join(process.env.LOCALAPPDATA ?? "", "Programs", "DockerDesktop", "Docker Desktop.exe"),
-      path.join(process.env.LOCALAPPDATA ?? "", "Docker", "Docker Desktop.exe"),
-    ];
-    return candidates.find((candidate) => candidate && existsSync(candidate)) ?? null;
+function resolvePgDataDir() {
+  if (process.env.PGDATA_DIR) return process.env.PGDATA_DIR;
+  const base = path.join(homedir(), ".local/share/student-genesis");
+  const local = path.join(base, "pgdata");
+  const server = path.join(base, "server-pgdata");
+  if (
+    existsSync(path.join(server, "PG_VERSION")) &&
+    !existsSync(path.join(local, "PG_VERSION"))
+  ) {
+    return server;
   }
-  if (process.platform === "darwin") {
-    return existsSync("/Applications/Docker.app") ? "/Applications/Docker.app" : null;
-  }
-  return null;
+  return local;
 }
 
-// Docker Desktop re-adds a UTF-8 BOM to ~/.docker/config.json after it starts, which
-// breaks the CLI and the next Docker Desktop start (see scripts/docker-config.mjs).
-function fixDockerConfig() {
-  if (repairDockerConfig()) {
-    console.log(`[dev] removed the UTF-8 BOM Docker Desktop wrote to ${dockerConfigPath()}`);
+function dbHost() {
+  try {
+    return new URL(baseEnv.DATABASE_URL).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return "127.0.0.1";
   }
 }
 
-async function startDockerDaemon(timeoutMs = 180_000) {
-  console.log("[dev] Docker is not running; starting Docker Desktop...");
-
-  // `docker desktop start` starts the engine and waits for it (Docker Desktop 4.37+).
-  const cli = docker(["desktop", "start"], { timeout: timeoutMs });
-  for (const line of cli.out.split(/\r?\n/)) {
-    if (line.trim()) console.log(`[docker] ${line}`);
+function dbPort() {
+  try {
+    return new URL(baseEnv.DATABASE_URL).port || "5432";
+  } catch {
+    return "5432";
   }
-  if (cli.ok && docker(["info", "--format", "{{.ServerVersion}}"]).ok) return true;
+}
 
-  // Older installations: launch the app, then poll the engine.
-  const target = dockerDesktopPath();
-  if (!target) return false;
-  console.log(`[dev] launching ${target}`);
-  if (process.platform === "darwin") {
-    spawn("open", ["-a", target], { stdio: "ignore", detached: true }).unref();
-  } else {
-    spawn(target, [], { stdio: "ignore", detached: true }).unref();
-  }
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await sleep(3000);
-    if (docker(["info", "--format", "{{.ServerVersion}}"]).ok) {
-      console.log("[dev] Docker is ready");
-      return true;
+function pgScript(args) {
+  return run("sh", [path.join(root, "scripts", "pg.sh"), ...args]);
+}
+
+function clusterInitialized() {
+  return existsSync(path.join(baseEnv.PGDATA_DIR, "PG_VERSION"));
+}
+
+function databaseReachable() {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({
+      host: dbHost(),
+      port: Number(dbPort()),
+    });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(2000);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+function fatal(message) {
+  console.error(`[dev] ${message}`);
+  process.exit(1);
+}
+
+async function ensureDatabase() {
+  const local = usesLocalDatabase();
+  const auto = !["false", "0", "no", "off"].includes(
+    (process.env.DEV_PG_AUTO ?? "true").toLowerCase(),
+  );
+
+  if (local && auto && !(await databaseReachable())) {
+    if (!clusterInitialized()) {
+      console.log(`[dev] PostgreSQL cluster not initialized at ${baseEnv.PGDATA_DIR}`);
+      console.log("[dev] running `pnpm db:setup` (init + database + migrations)...");
+      const setup = pgScript(["setup"]);
+      if (setup.out) console.log(indent(setup.out));
+      if (!setup.ok) {
+        fatal("could not set up PostgreSQL. Run `pnpm db:setup` manually.");
+      }
+    } else {
+      console.log("[dev] starting the user-owned PostgreSQL cluster...");
+      const started = pgScript(["start"]);
+      if (started.out) console.log(indent(started.out));
+      if (!started.ok) {
+        fatal("could not start PostgreSQL. Run `pnpm db:start` and try again.");
+      }
     }
+    for (let i = 0; i < 30 && !(await databaseReachable()); i++) await sleep(500);
   }
-  return false;
-}
 
-async function waitForDatabase(timeoutMs = 60_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (containerStatus("genesis-db") === "healthy") return true;
-    await sleep(1000);
+  if (!(await databaseReachable())) {
+    const hint = local
+      ? "Run `pnpm db:setup` on first use, or `pnpm db:start` if the cluster exists."
+      : "Check DATABASE_URL and that the external database is running.";
+    fatal(`PostgreSQL is not reachable at ${dbHost()}:${dbPort()}. ${hint}`);
   }
-  return false;
-}
 
-// Bring up PostgreSQL + migrations from docker-compose.yml before the API starts.
-// Every failure is non-fatal: the API prints its own connection errors, and the
-// developer may be using a database we cannot manage.
-async function ensureLocalDatabase() {
-  if (!dockerEnabled()) {
-    console.log("[dev] Docker bootstrap off; using DATABASE_URL as configured.");
-    return;
-  }
-  // Before any docker call: a BOM here stops Docker Desktop's engine from starting.
-  fixDockerConfig();
-  // Docker Desktop rewrites the file shortly after it starts, so keep undoing that
-  // while `pnpm dev` runs; the next Docker start then works without a manual fix.
-  setInterval(fixDockerConfig, 30_000).unref();
-  if (!docker(["--version"]).ok) {
-    warn("Docker CLI not found, skipping the database container.");
-    warn("Install Docker Desktop, or set DEV_DOCKER=false and run PostgreSQL yourself.");
-    return;
-  }
-  if (!docker(["compose", "version"]).ok) {
-    warn("`docker compose` is unavailable, skipping the database container.");
-    return;
-  }
-  if (!docker(["info", "--format", "{{.ServerVersion}}"]).ok) {
-    if (!(await startDockerDaemon())) {
-      warn("Docker is installed but its daemon is not running.");
-      warn("Start Docker Desktop, or set DEV_DOCKER=false and run PostgreSQL yourself.");
-      return;
+  if (!["false", "0", "no", "off"].includes((process.env.DEV_MIGRATE ?? "true").toLowerCase())) {
+    console.log("[dev] applying migrations...");
+    const migrated = run("sh", [path.join(root, "scripts", "db-migrate.sh")]);
+    if (migrated.out) {
+      for (const line of migrated.out.split(/\r?\n/)) {
+        if (line.trim()) console.log(`[migrate] ${line}`);
+      }
     }
-  }
-
-  // `docker compose` reads POSTGRES_PASSWORD from `.env` (not `.env.local`).
-  const envFile = path.join(root, ".env");
-  const envExample = path.join(root, ".env.example");
-  if (!existsSync(envFile) && existsSync(envExample)) {
-    copyFileSync(envExample, envFile);
-    console.log("[dev] created .env from .env.example");
-  }
-
-  if (containerStatus("genesis-db") === "healthy") {
-    console.log("[dev] database container already running (genesis-db)");
-  } else {
-    console.log("[dev] starting database container (genesis-db)...");
-    const up = docker(["compose", "up", "-d", "db"]);
-    if (!up.ok) {
-      warn(`could not start the database container:\n${indent(up.out)}`);
-      return;
+    if (!migrated.ok) {
+      fatal("migrations failed; fix the database and re-run `pnpm dev`.");
     }
-    if (!(await waitForDatabase())) {
-      warn("database container did not become healthy within 60s; continuing anyway.");
-    }
-  }
-
-  fixDockerConfig();
-  console.log("[dev] applying migrations...");
-  const migrated = docker(["compose", "run", "--rm", "--no-deps", "migrate"]);
-  if (migrated.out) {
-    for (const line of migrated.out.split(/\r?\n/)) {
-      if (line.trim()) console.log(`[docker] ${line}`);
-    }
-  }
-  if (!migrated.ok) {
-    warn("migrations failed; the API may not start. See the [docker] output above.");
   }
 }
 
@@ -268,7 +244,9 @@ async function waitForApi(timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`${localApiUrl}/api/health`, { signal: AbortSignal.timeout(2000) });
+      const response = await fetch(`${localApiUrl}/api/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
       if (response.ok) return true;
     } catch {
       // API still starting, or the port is not listening yet.
@@ -287,7 +265,9 @@ const colors = {
 
 function prefixFor(name) {
   const label = `[${name.toUpperCase()}]`;
-  return colorEnabled && name in colors ? `${colors[name]}${label}${colors.reset}` : label;
+  return colorEnabled && name in colors
+    ? `${colors[name]}${label}${colors.reset}`
+    : label;
 }
 
 function prefixStream(stream, prefix, target) {
@@ -325,18 +305,13 @@ for (const [name, port] of checks) {
   if (!(await portAvailable(port))) {
     const variable = name === "backend" ? "API_PORT" : "WEB_PORT";
     console.error(`[dev] ${name} port ${port} is already in use.`);
-    if (name === "backend" && docker(["inspect", "-f", "{{.State.Running}}", "genesis-api"]).stdout === "true") {
-      console.error("[dev] The Docker API container (genesis-api) owns this port.");
-      console.error("[dev] Run `pnpm dev:web` for the frontend only, or `docker compose stop api`.");
-    } else {
-      console.error(`[dev] Stop the existing process or set ${variable} to a free port.`);
-    }
+    console.error(`[dev] Stop the existing process or set ${variable} to a free port.`);
     process.exit(1);
   }
 }
 
 if (mode !== "web") {
-  await ensureLocalDatabase();
+  await ensureDatabase();
 }
 
 console.log(
@@ -345,7 +320,9 @@ console.log(
 if (mode !== "api") console.log(`[dev] frontend http://localhost:${webPort}`);
 try {
   const database = new URL(baseEnv.DATABASE_URL);
-  console.log(`[dev] database ${database.hostname}:${database.port || "5432"}${database.pathname}`);
+  console.log(
+    `[dev] database ${database.hostname}:${database.port || "5432"}${database.pathname}`,
+  );
 } catch {
   // Non-URL database values are validated by the API itself.
 }
@@ -384,7 +361,6 @@ process.on("SIGTERM", () => shutdown(0));
 function pnpmInvocation(args) {
   const execPath = process.env.npm_execpath;
   if (!execPath) {
-    // Direct `node scripts/dev.mjs` (not through a package script) on Windows.
     if (process.platform === "win32") {
       const quoted = args.map((arg) => `"${arg.replace(/"/g, '\\"')}"`).join(" ");
       return {
@@ -394,9 +370,6 @@ function pnpmInvocation(args) {
     }
     return { command: "pnpm", args };
   }
-  // pnpm may expose a JS entry point (corepack/local install) or a native
-  // executable (global install). Run JS through Node; otherwise execute it
-  // directly. `.cmd` shims still need cmd.exe on Windows.
   if (/\.(?:c?js|mjs)$/i.test(execPath)) {
     return { command: process.execPath, args: [execPath, ...args] };
   }
@@ -431,8 +404,6 @@ function start(name, args, env) {
   return child;
 }
 
-// Create the development demo account once the API answers. Skipped with
-// DEV_SEED_DEMO=false, and never runs in `dev:web` (the API is not ours there).
 async function seedDemo() {
   if (process.env.NODE_ENV === "production") {
     console.log("[seed] skipped (NODE_ENV=production)");

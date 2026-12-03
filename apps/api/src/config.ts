@@ -103,6 +103,10 @@ export const config = {
   cloudinaryApiSecret: process.env["CLOUDINARY_API_SECRET"] ?? "",
   /** Matches Spring `spring.servlet.multipart.max-file-size=50MB`. */
   maxUploadBytes: 50 * 1024 * 1024,
+  /** Local -> server sync API. Empty disables push/pull with a clear error. */
+  syncRemoteUrl: optional("SYNC_REMOTE_URL"),
+  syncRemoteToken: optional("SYNC_REMOTE_TOKEN"),
+  syncPeerId: optional("SYNC_PEER_ID", "local"),
 } as const;
 
 export type AppConfig = typeof config;

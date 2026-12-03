@@ -1,5 +1,5 @@
--- TypeScript-owned migration (V1–V8 are the legacy Flyway baseline in
--- legacy/genesis-java/.../db/migration; scripts/db-migrate.sh applies both in order).
+-- TypeScript-owned migration (V1–V8 are the baseline SQL in
+-- apps/api/db/migrations/baseline; scripts/db-migrate.sh applies both in order).
 --
 -- 1. Gloss and examples become their own columns. Until now the importer packed
 --    them into `description` as "<gloss>\nExamples: <examples>".

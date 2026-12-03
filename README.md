@@ -1,114 +1,156 @@
 # Genesis (Monorepo)
 
-A full-stack, multi-task NLP annotation platform for coreference resolution, named-entity recognition (NER), part-of-speech tagging (POS), and word-sense disambiguation (WSD).
+A full-stack NLP annotation platform. The active tool is **WSD** (word-sense
+disambiguation); the local app also keeps the shared auth/workspace/document
+infrastructure.
 
-> **Backend deep-dive:** see [**`apps/api/README.md`**](apps/api/README.md) for the full backend architecture, feature flows, matching logic, and frontend integration walkthrough.
+> **Shared-server safety:** read [`SAFETY.md`](SAFETY.md) before touching this
+> machine. It documents the hard rule: **never run Docker, never touch gautam's
+> running stack, and never run the full app on the shared VM.**
 
-## Monorepo architecture
+## Architecture
 
 ```text
 genesis/
 ├── apps/
-│   ├── web/                    # Next.js 15 (React 19, Tailwind CSS v4, shadcn/ui)
-│   └── api/                    # TypeScript backend (Hono + Prisma + PostgreSQL)
+│   ├── web/          # Next.js 15 frontend (runs on the user's laptop)
+│   ├── api/          # Full local API: auth, workspaces, documents, WSD, sync client
+│   └── sync-api/     # Small server-only sync service (no annotation UI/CRUD)
 ├── packages/
-│   └── contracts/              # Shared Zod schemas, types, and DTO contracts
-├── legacy/
-│   └── genesis-java/           # Original Java 21 / Spring Boot monolith (reference only)
+│   └── contracts/    # Shared Zod schemas and types
 ├── scripts/
-│   ├── dev.mjs                 # Local launcher: Docker + migrations + demo seed + both services
-│   └── seed-demo.mjs           # Idempotent demo account and workspace
-├── .env.example                # Local development defaults
-├── SETUP.md                    # Full local setup and troubleshooting
-├── BACKEND_MIGRATION.md        # Migration outcomes and validation evidence
-├── pnpm-workspace.yaml
-└── package.json
+│   ├── dev.mjs       # Native local launcher (no Docker)
+│   ├── pg.sh         # User-owned PostgreSQL cluster helper
+│   ├── db-migrate.sh # Applies V1-V11 with psql
+│   └── server/       # start/stop/status for the sync-only API
+├── apps/api/db/migrations/
+│   ├── baseline/     # V1-V8 (moved out of the deleted legacy Java tree)
+│   └── V9+           # TypeScript-owned migrations
+└── SAFETY.md         # Mandatory operating rules for the shared VM
 ```
 
-| Workspace | Path | Stack / role |
-|---|---|---|
-| **`@genesis/web`** | `apps/web` | Next.js App Router, React 19, Tailwind v4, STOMP notifications |
-| **`@genesis/api`** | `apps/api` | Hono, Prisma, PostgreSQL, JWT, SockJS/STOMP |
-| **`@genesis/contracts`** | `packages/contracts` | Shared types and Zod schemas |
-| **Legacy backend** | `legacy/genesis-java` | Java 21 / Spring Boot 3.3 / Flyway (reference only) |
+- The **full app** (frontend + API + PostgreSQL) runs locally on each user's
+  machine.
+- The **shared VM** runs only `apps/sync-api` and its own PostgreSQL cluster.
+- Sync is **API-only**: local API → server sync API → server database. The
+  server database is never exposed.
+- **No Docker. No legacy Java tree.** Both were removed from this repository.
 
-The TypeScript API is the active backend. The Java project is kept as a read-only behavioural reference. PostgreSQL is the only persistence backend; there is no in-memory mode. The frontend has no mock/offline mode — it always authenticates and talks to the API.
+## Local quick start (no Docker)
 
-## Quick start
-
-For the full walkthrough, see [**`SETUP.md`**](SETUP.md).
-
-### Prerequisites
-
-- Node.js 20+
-- pnpm 9+
-- Docker Desktop (the launcher starts it, PostgreSQL, and migrations for you)
-
-### 1. Install and run
+Prerequisites: Node 20+ (22 recommended), pnpm 11, and PostgreSQL 16 binaries.
 
 ```bash
 pnpm install
-pnpm dev
+pnpm db:setup      # creates ~/.local/share/student-genesis/pgdata on :55432,
+                   # creates student_genesis, applies V1-V11
+pnpm dev           # full API :8099 + frontend :3000
 ```
 
-`pnpm dev` starts Docker Desktop if needed, runs PostgreSQL + migrations, starts both services with prefixed logs, and seeds the demo account:
-
-| Service | URL | Log prefix |
-|---|---|---|
-| API | `http://localhost:8099` | `[BACKEND]` |
-| Web | `http://localhost:3000` | `[FRONTEND]` |
-
-Open `http://localhost:3000` and sign in with the development demo account:
+Open `http://localhost:3000` and sign in with the seeded demo account:
 
 | Username | Email | Password |
 |---|---|---|
 | `demo` | `demo@genesis.local` | `Demo@12345` |
 
-The seeded workspace **"Hemkosh WSD Demo (Assamese)"** contains two documents and ten senses (draft glosses). Seeding is idempotent; run it manually with `pnpm seed:demo`, or disable it with `DEV_SEED_DEMO=false`. To use your own PostgreSQL, set `DEV_DOCKER=false` in `.env`. Health check: `http://localhost:8099/api/health` returns `UP` only when the database is reachable.
-
-The launcher reads optional `.env.local` / `.env` files from the repository root, and creates `.env` from `.env.example` on first run. Port `8099` is the local default because `8080` is commonly occupied. The launcher refuses to start if a configured port is taken instead of silently moving the frontend to `3001`. Use `pnpm dev:api` or `pnpm dev:web` to run one service. See [SETUP.md](SETUP.md#quick-start-one-command) for details.
-
-## Tests and checks
+`pnpm dev` starts the user-owned PostgreSQL cluster if it is down, applies
+migrations, starts both services, and seeds the demo account. If PostgreSQL is
+still unreachable after the auto-start attempt, `pnpm dev` **exits with a clear
+error** instead of starting the API and spamming 503s. Useful variants:
 
 ```bash
-# API integration smoke suite (requires PostgreSQL; cleans up its own rows)
-pnpm --filter @genesis/api test
-
-# Type checks
-pnpm --filter @genesis/api typecheck
-pnpm --filter @genesis/web exec tsc --noEmit
-
-# Production build (set NEXT_PUBLIC_API_URL first)
-pnpm build
+pnpm dev:api       # API only
+pnpm dev:web       # frontend only (expects an API on :8099)
+pnpm db:start      # start the user-owned cluster
+pnpm db:stop       # stop it
+pnpm db:status     # pg_isready
+pnpm db:migrate    # apply migrations only
 ```
 
-On Windows accounts without symbolic-link privileges, Next's standalone bundle step can fail with `EPERM` under `.next/standalone`. Build without the Docker bundle instead:
+## Server sync-only setup (shared VM)
 
-```powershell
-$env:NEXT_STANDALONE = "false"
-pnpm build
+Do **not** run `pnpm dev` on the shared VM. See [`SAFETY.md`](SAFETY.md) for the
+full checklist. Short version:
+
+```bash
+cp .env.server.example .env.server   # set DATABASE_URL + a long SYNC_TOKEN
+pnpm --filter @genesis/sync-api build
+setsid sh scripts/server/start-sync.sh \
+  > "$HOME/.local/state/student-genesis/sync-api.log" 2>&1 < /dev/null &
+echo $! > "$HOME/.local/state/student-genesis/sync-api.pid"
+# Keep PostgreSQL + the sync API alive across logout/reboot (user cron, no sudo):
+sh scripts/server/install-cron.sh
 ```
+
+The watchdog runs `@reboot` and every 2 minutes. It starts the server cluster if
+`pg_isready` fails and restarts the sync API if `:8199/health` fails. It never
+starts the full app and never touches Docker/gautam.
+
+The sync API listens on `0.0.0.0:8199`. The local API reaches it with:
+
+```env
+SYNC_REMOTE_URL=http://<server-ip>:8199
+SYNC_REMOTE_TOKEN=<same as the server's SYNC_TOKEN>
+```
+
+The frontend only gets a **Sync** button/page. Normal annotation work stays on
+the local backend. The first push bootstraps the workspace on the server; later
+pushes send the local user's annotations/rejections and pulls bring back
+everyone else's changes. Every run is logged in `sync_runs`/`sync_conflicts`
+and shown in the Sync page history.
+
+The header **Sync** button always calls the local API first
+(`GET /api/sync/health`). If the local backend/database is down, the sync page
+shows a clear error with a Retry button; if only the server proxy is down, it
+shows “offline” and Push/Pull still attempt the call and report the exact
+failure.
 
 ## Configuration
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `API_PORT` | Dev launcher | API port set for `pnpm dev`, default `8099` |
-| `WEB_PORT` | Dev launcher | Web port set for `pnpm dev`, default `3000` |
-| `DEV_DOCKER` | Dev launcher | `auto` (start Docker when `DATABASE_URL` is `localhost:5432`), `true`, or `false` |
-| `DEV_SEED_DEMO` | Dev launcher | Seed the `demo` account on startup, default `true` |
-| `API_REQUEST_LOGS` | Dev launcher / API | `true` under `pnpm dev`; off in production unless explicitly enabled |
-| `DATABASE_URL` | API | PostgreSQL connection string (`DB_URL` is accepted as an alias) |
-| `PORT` | API | Listener port when running the API directly, default `8080` |
-| `JWT_SECRET` | API | Access-token signing key; required in production, dev fallback otherwise |
-| `JWT_ACCESS_TOKEN_EXPIRY` | API | Access-token TTL, default `15m` |
-| `JWT_REFRESH_TOKEN_EXPIRY` | API | Refresh-token TTL, default `7d` |
-| `CORS_ALLOWED_ORIGINS` | API | Comma-separated browser origins |
-| `STORAGE_PROVIDER` | API | `local` or `cloudinary` |
-| `STORAGE_LOCAL_BASE_PATH` | API | Local upload directory (default `./data/uploads`) |
-| `NEXT_PUBLIC_API_URL` | Web | Browser-facing API base URL (inlined at build time) |
-| `INTERNAL_API_URL` | Web | Server-side API base URL (RSC, Server Actions, route handlers) |
+| `API_PORT` | Local launcher | Full API port, default `8099` |
+| `WEB_PORT` | Local launcher | Frontend port, default `3000` |
+| `DATABASE_URL` | API / sync client | Local PostgreSQL, default `postgresql://student@127.0.0.1:55432/student_genesis` |
+| `JWT_SECRET` | Local API | Access-token signing key; required in production |
+| `CORS_ALLOWED_ORIGINS` | Local API | Browser origins |
+| `STORAGE_PROVIDER` | Local API | `local` (default) or `cloudinary` |
+| `SYNC_REMOTE_URL` | Local API | Server sync API base URL |
+| `SYNC_REMOTE_TOKEN` | Local API | Server `SYNC_TOKEN` |
+| `SYNC_TOKEN` | Server sync API | Shared server-to-server secret |
+| `PORT` / `HOST` | Server sync API | Default `8199` / `0.0.0.0` |
+| `DEV_PG_AUTO` | Local launcher | Auto-start the user cluster (default `true`) |
+| `DEV_MIGRATE` | Local launcher | Apply migrations on startup (default `true`) |
+| `DEV_SEED_DEMO` | Local launcher | Seed the demo account (default `true`) |
 
-## Migration status
+## Migrations
 
-P0 persistence, P1 integrity/notifications, and P2 validation are complete; the frontend has been validated against the real TypeScript API. Deferred hardening items and the full validation log are tracked in [**`BACKEND_MIGRATION.md`**](BACKEND_MIGRATION.md).
+The schema authority is SQL, not Prisma:
+
+- `apps/api/db/migrations/baseline/V1-V8` — baseline schema (formerly the
+  Flyway files inside `legacy/genesis-java`).
+- `apps/api/db/migrations/V9+` — TypeScript-owned migrations, including
+  `V10__sync.sql` (sync logs) and `V11__sync_conflict_resolution_text.sql`.
+
+Apply them with `pnpm db:migrate` (uses `psql` and `DATABASE_URL`). Do **not**
+use `prisma migrate` or `prisma db push`.
+
+## Tests and checks
+
+```bash
+pnpm --filter @genesis/api test          # API integration suite (needs local PostgreSQL)
+pnpm --filter @genesis/api typecheck
+pnpm --filter @genesis/sync-api typecheck
+pnpm --filter @genesis/web exec tsc --noEmit
+pnpm build                               # set NEXT_PUBLIC_API_URL first
+```
+
+## Safety
+
+- No `docker` commands anywhere in this repo's workflow.
+- Never stop/restart gautam's Java API (`:8080`), Next.js (`:80`), or PostgreSQL.
+- Our ports: `8099` (local API), `3000` (local web), `8199` (server sync API),
+  `55432` (our PostgreSQL). Never bind `80`, `8080`, `5432`, `22`, `3389`.
+- Our data lives under `/home/student/.local/share/student-genesis`.
+
+See [`SAFETY.md`](SAFETY.md) for the full rules and verification checklist.

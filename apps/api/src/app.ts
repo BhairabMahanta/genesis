@@ -18,6 +18,7 @@ import { notificationRoutes } from "./routes/notification.routes.js";
 import { recommendationRoutes } from "./routes/recommendation.routes.js";
 import { exportRoutes, shareExportRoutes } from "./routes/export.routes.js";
 import { logRoutes } from "./routes/logging.routes.js";
+import { syncRoutes } from "./routes/sync.routes.js";
 import { wsRoutes } from "./routes/ws.routes.js";
 
 /**
@@ -86,6 +87,7 @@ app.route("/api/ner-annotations", nerAnnotationRoutes);
 app.route("/api/pos-tags", posTagRoutes);
 app.route("/api/notifications", notificationRoutes);
 app.route("/api", wsdRoutes);
+app.route("/api", syncRoutes);
 app.route("/api", shareExportRoutes);
 app.route("/ws", wsRoutes);
 
