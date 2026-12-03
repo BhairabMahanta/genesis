@@ -16,6 +16,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,6 +81,18 @@ if (!baseEnv.JWT_SECRET) {
   baseEnv.JWT_SECRET = "dev-only-insecure-secret-min-32-chars-long!!";
 }
 
+// The managed cluster is always on 55432. The API URL may point elsewhere
+// (external DB); `databaseReachable()` uses the URL's host/port.
+baseEnv.PGPORT = process.env.PGPORT ?? "55432";
+try {
+  const database = new URL(baseEnv.DATABASE_URL);
+  baseEnv.PGDATABASE =
+    process.env.PGDATABASE ?? (database.pathname.replace(/^\//, "") || "student_genesis");
+} catch {
+  baseEnv.PGDATABASE = process.env.PGDATABASE ?? "student_genesis";
+}
+baseEnv.PGDATA_DIR = process.env.PGDATA_DIR ?? resolvePgDataDir();
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function run(command, args, options = {}) {
@@ -113,6 +126,28 @@ function usesLocalDatabase() {
   }
 }
 
+function resolvePgDataDir() {
+  if (process.env.PGDATA_DIR) return process.env.PGDATA_DIR;
+  const base = path.join(homedir(), ".local/share/student-genesis");
+  const local = path.join(base, "pgdata");
+  const server = path.join(base, "server-pgdata");
+  if (
+    existsSync(path.join(server, "PG_VERSION")) &&
+    !existsSync(path.join(local, "PG_VERSION"))
+  ) {
+    return server;
+  }
+  return local;
+}
+
+function dbHost() {
+  try {
+    return new URL(baseEnv.DATABASE_URL).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return "127.0.0.1";
+  }
+}
+
 function dbPort() {
   try {
     return new URL(baseEnv.DATABASE_URL).port || "5432";
@@ -125,41 +160,66 @@ function pgScript(args) {
   return run("sh", [path.join(root, "scripts", "pg.sh"), ...args]);
 }
 
+function clusterInitialized() {
+  return existsSync(path.join(baseEnv.PGDATA_DIR, "PG_VERSION"));
+}
+
 function databaseReachable() {
-  const result = run("pg_isready", [
-    "-h",
-    "127.0.0.1",
-    "-p",
-    dbPort(),
-  ]);
-  return result.ok && /accepting connections/.test(result.out);
+  return new Promise((resolve) => {
+    const socket = net.createConnection({
+      host: dbHost(),
+      port: Number(dbPort()),
+    });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(2000);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+function fatal(message) {
+  console.error(`[dev] ${message}`);
+  process.exit(1);
 }
 
 async function ensureDatabase() {
-  if (!usesLocalDatabase()) {
-    console.log("[dev] using external DATABASE_URL; not starting a local cluster.");
-    return;
-  }
-
+  const local = usesLocalDatabase();
   const auto = !["false", "0", "no", "off"].includes(
     (process.env.DEV_PG_AUTO ?? "true").toLowerCase(),
   );
 
-  if (auto && !databaseReachable()) {
-    console.log("[dev] starting the user-owned PostgreSQL cluster...");
-    const started = pgScript(["start"]);
-    if (!started.ok) {
-      warn("could not start PostgreSQL. Run `pnpm db:start` and try again.");
-      if (started.out) console.warn(indent(started.out));
-      return;
+  if (local && auto && !(await databaseReachable())) {
+    if (!clusterInitialized()) {
+      console.log(`[dev] PostgreSQL cluster not initialized at ${baseEnv.PGDATA_DIR}`);
+      console.log("[dev] running `pnpm db:setup` (init + database + migrations)...");
+      const setup = pgScript(["setup"]);
+      if (setup.out) console.log(indent(setup.out));
+      if (!setup.ok) {
+        fatal("could not set up PostgreSQL. Run `pnpm db:setup` manually.");
+      }
+    } else {
+      console.log("[dev] starting the user-owned PostgreSQL cluster...");
+      const started = pgScript(["start"]);
+      if (started.out) console.log(indent(started.out));
+      if (!started.ok) {
+        fatal("could not start PostgreSQL. Run `pnpm db:start` and try again.");
+      }
     }
-    for (let i = 0; i < 30 && !databaseReachable(); i++) await sleep(500);
+    for (let i = 0; i < 30 && !(await databaseReachable()); i++) await sleep(500);
   }
 
-  if (!databaseReachable()) {
-    warn(`PostgreSQL is not accepting connections on 127.0.0.1:${dbPort()}.`);
-    warn("Run `pnpm db:setup` once, or `pnpm db:start` if it already exists.");
-    return;
+  if (!(await databaseReachable())) {
+    const hint = local
+      ? "Run `pnpm db:setup` on first use, or `pnpm db:start` if the cluster exists."
+      : "Check DATABASE_URL and that the external database is running.";
+    fatal(`PostgreSQL is not reachable at ${dbHost()}:${dbPort()}. ${hint}`);
   }
 
   if (!["false", "0", "no", "off"].includes((process.env.DEV_MIGRATE ?? "true").toLowerCase())) {
@@ -170,7 +230,9 @@ async function ensureDatabase() {
         if (line.trim()) console.log(`[migrate] ${line}`);
       }
     }
-    if (!migrated.ok) warn("migrations failed; the API may not start.");
+    if (!migrated.ok) {
+      fatal("migrations failed; fix the database and re-run `pnpm dev`.");
+    }
   }
 }
 

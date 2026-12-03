@@ -15,8 +15,9 @@
 #   sh scripts/pg.sh logs       # tail the server log
 #
 # Environment overrides:
-#   PGDATA_DIR   default: ~/.local/share/student-genesis/pgdata
-#                (on the shared server use .../server-pgdata)
+#   PGDATA_DIR   default: auto-detect
+#                ~/.local/share/student-genesis/pgdata (laptop)
+#                ~/.local/share/student-genesis/server-pgdata (shared VM)
 #   PGPORT       default: 55432
 #   PGDATABASE   default: student_genesis
 #   PGUSER       default: current OS user
@@ -33,7 +34,17 @@ if [ -z "$PGBIN" ] || [ ! -x "$PGBIN/initdb" ]; then
   exit 1
 fi
 
-PGDATA_DIR="${PGDATA_DIR:-$HOME/.local/share/student-genesis/pgdata}"
+DEFAULT_LOCAL_CLUSTER="$HOME/.local/share/student-genesis/pgdata"
+DEFAULT_SERVER_CLUSTER="$HOME/.local/share/student-genesis/server-pgdata"
+if [ -z "${PGDATA_DIR:-}" ]; then
+  if [ -f "$DEFAULT_LOCAL_CLUSTER/PG_VERSION" ]; then
+    PGDATA_DIR="$DEFAULT_LOCAL_CLUSTER"
+  elif [ -f "$DEFAULT_SERVER_CLUSTER/PG_VERSION" ]; then
+    PGDATA_DIR="$DEFAULT_SERVER_CLUSTER"
+  else
+    PGDATA_DIR="$DEFAULT_LOCAL_CLUSTER"
+  fi
+fi
 PGSTATE_DIR="${PGSTATE_DIR:-$HOME/.local/state/student-genesis}"
 PGPORT="${PGPORT:-55432}"
 PGDATABASE="${PGDATABASE:-student_genesis}"
@@ -68,6 +79,11 @@ start_cluster() {
   if is_running; then
     echo "[pg] already accepting connections on 127.0.0.1:$PGPORT"
     return
+  fi
+  if [ ! -f "$PGDATA_DIR/PG_VERSION" ]; then
+    echo "[pg] cluster is not initialized at $PGDATA_DIR" >&2
+    echo "[pg] run: sh scripts/pg.sh setup" >&2
+    exit 1
   fi
   echo "[pg] starting cluster $PGDATA_DIR on port $PGPORT"
   "$PGBIN/pg_ctl" -D "$PGDATA_DIR" -l "$PGLOG" start

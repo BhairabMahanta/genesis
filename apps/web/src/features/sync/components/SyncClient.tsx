@@ -21,8 +21,9 @@ import {
 } from '@/components/ui/card';
 import type { ActionResult } from '@/server/contracts/common';
 import { WorkspaceResponse } from '@/features/workspace/workspace.contracts';
-import type { SyncResult, SyncRun, SyncStatus } from '../sync.contracts';
+import type { SyncHealth, SyncResult, SyncRun, SyncStatus } from '../sync.contracts';
 import {
+  getSyncHealthAction,
   getSyncStatusAction,
   listSyncRunsAction,
   pullAction,
@@ -33,6 +34,7 @@ type Busy = 'pull' | 'push' | 'sync' | null;
 
 interface SyncClientProps {
   workspaces: WorkspaceResponse[];
+  initialError?: string | null;
 }
 
 function formatDate(value: string | null): string {
@@ -47,24 +49,54 @@ function statusClass(status: string): string {
   return 'text-amber-600 dark:text-amber-400';
 }
 
-export function SyncClient({ workspaces }: SyncClientProps) {
+export function SyncClient({ workspaces, initialError = null }: SyncClientProps) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState(workspaces[0]?.id ?? '');
   const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [health, setHealth] = useState<SyncHealth | null>(null);
   const [runs, setRuns] = useState<SyncRun[]>([]);
   const [busy, setBusy] = useState<Busy>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
+
+  const refreshHealth = useCallback(async () => {
+    const result = await getSyncHealthAction();
+    if (result.ok) {
+      setHealth(result.data);
+      if (!result.data.localDatabase) {
+        setError(
+          'Local backend/database is offline. Run `pnpm db:start` (or `pnpm db:setup` on first run), then retry.',
+        );
+      } else {
+        setError(null);
+      }
+    } else {
+      setError(`Local backend is unreachable: ${result.error}`);
+    }
+  }, []);
 
   const load = useCallback(async (workspaceId: string) => {
     if (!workspaceId) return;
     setError(null);
-    const [statusResult, runsResult] = await Promise.all([
+    const [statusResult, runsResult, healthResult] = await Promise.all([
       getSyncStatusAction(workspaceId),
       listSyncRunsAction(workspaceId),
+      getSyncHealthAction(),
     ]);
+
+    if (healthResult.ok) {
+      setHealth(healthResult.data);
+      if (!healthResult.data.localDatabase) {
+        setError(
+          'Local backend/database is offline. Run `pnpm db:start` (or `pnpm db:setup` on first run), then retry.',
+        );
+      }
+    } else {
+      setError(`Local backend is unreachable: ${healthResult.error}`);
+    }
+
     if (!statusResult.ok) {
-      setError(statusResult.error);
+      setError((current) => current ?? statusResult.error);
     } else {
       setStatus(statusResult.data);
     }
@@ -74,7 +106,11 @@ export function SyncClient({ workspaces }: SyncClientProps) {
   }, []);
 
   useEffect(() => {
-    void load(selectedId);
+    void refreshHealth();
+  }, [refreshHealth]);
+
+  useEffect(() => {
+    if (selectedId) void load(selectedId);
   }, [load, selectedId]);
 
   const run = async (kind: Exclude<Busy, null>) => {
@@ -119,6 +155,10 @@ export function SyncClient({ workspaces }: SyncClientProps) {
   };
 
   const selectedWorkspace = workspaces.find((workspace) => workspace.id === selectedId);
+  const localOnline = health?.localDatabase ?? (status !== null);
+  const remoteOnline = health?.remoteProxy ?? status?.remoteReachable ?? false;
+  const remoteSchema = health?.remoteSchemaVersion ?? status?.remoteSchemaVersion ?? null;
+  const remoteError = health?.remoteError ?? status?.remoteError ?? null;
 
   return (
     <div className="min-h-screen bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -157,13 +197,38 @@ export function SyncClient({ workspaces }: SyncClientProps) {
           </p>
         </div>
 
-        {workspaces.length === 0 ? (
-          <Card>
-            <CardContent className="pt-6 text-sm text-slate-600 dark:text-slate-400">
-              You have no workspaces yet. Create one on the home page, then return here.
-              The first push will create it on the server.
+        {error && (
+          <Card className="border-red-200 dark:border-red-900">
+            <CardContent className="pt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2 text-sm text-red-700 dark:text-red-300">
+                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  void refreshHealth();
+                  if (selectedId) void load(selectedId);
+                }}
+              >
+                <RefreshCw className="w-4 h-4 mr-1" />
+                Retry
+              </Button>
             </CardContent>
           </Card>
+        )}
+
+        {workspaces.length === 0 ? (
+          error ? null : (
+            <Card>
+              <CardContent className="pt-6 text-sm text-slate-600 dark:text-slate-400">
+                You have no workspaces yet. Create one on the home page, then return here.
+                The first push will create it on the server.
+              </CardContent>
+            </Card>
+          )
         ) : (
           <>
             <Card>
@@ -223,12 +288,6 @@ export function SyncClient({ workspaces }: SyncClientProps) {
                     <span>{message}</span>
                   </div>
                 )}
-                {error && (
-                  <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                    <span>{error}</span>
-                  </div>
-                )}
               </CardContent>
             </Card>
 
@@ -240,6 +299,14 @@ export function SyncClient({ workspaces }: SyncClientProps) {
                 </CardHeader>
                 <CardContent className="text-sm space-y-1">
                   <p>
+                    Status:{' '}
+                    {localOnline ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">online</span>
+                    ) : (
+                      <span className="text-red-600 dark:text-red-400">offline</span>
+                    )}
+                  </p>
+                  <p>
                     Schema:{' '}
                     <span className="font-mono">
                       v{status?.localSchemaVersion ?? '…'}
@@ -248,18 +315,23 @@ export function SyncClient({ workspaces }: SyncClientProps) {
                   <p className="text-slate-500 dark:text-slate-400">
                     Full API + local PostgreSQL on this machine.
                   </p>
+                  {!localOnline && (
+                    <p className="text-xs text-red-600 dark:text-red-400">
+                      Start it with `pnpm db:start` (or `pnpm db:setup` on first run).
+                    </p>
+                  )}
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Server sync backend</CardTitle>
+                  <CardTitle className="text-base">Sync proxy / server</CardTitle>
                   <CardDescription>Sync-only service on the shared VM</CardDescription>
                 </CardHeader>
                 <CardContent className="text-sm space-y-1">
                   <p>
                     Status:{' '}
-                    {status?.remoteReachable ? (
+                    {remoteOnline ? (
                       <span className="text-emerald-600 dark:text-emerald-400">reachable</span>
                     ) : (
                       <span className="text-red-600 dark:text-red-400">offline</span>
@@ -268,14 +340,18 @@ export function SyncClient({ workspaces }: SyncClientProps) {
                   <p>
                     Schema:{' '}
                     <span className="font-mono">
-                      {status?.remoteSchemaVersion != null
-                        ? `v${status.remoteSchemaVersion}`
-                        : '—'}
+                      {remoteSchema != null ? `v${remoteSchema}` : '—'}
                     </span>
                   </p>
-                  {status?.remoteError && (
+                  {remoteError && (
                     <p className="text-xs text-red-600 dark:text-red-400 break-words">
-                      {status.remoteError}
+                      {remoteError}
+                    </p>
+                  )}
+                  {!remoteOnline && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      The Sync button will still try. Check the server URL, Tailscale/VPN,
+                      and the `student-genesis` sync API.
                     </p>
                   )}
                 </CardContent>

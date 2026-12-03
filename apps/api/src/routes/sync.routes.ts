@@ -3,6 +3,7 @@ import { success } from "../common/response.js";
 import { needParam } from "../common/params.js";
 import { authMiddleware } from "../middleware/auth.js";
 import {
+  getSyncHealth,
   getSyncStatus,
   listLocalRuns,
   pullWorkspace,
@@ -10,6 +11,10 @@ import {
 } from "../services/sync.service.js";
 
 export const syncRoutes = new Hono();
+
+syncRoutes.get("/sync/health", authMiddleware, async (c) => {
+  return c.json(success(await getSyncHealth()), 200);
+});
 
 syncRoutes.get(
   "/workspaces/:workspaceId/sync/status",

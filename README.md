@@ -54,7 +54,9 @@ Open `http://localhost:3000` and sign in with the seeded demo account:
 | `demo` | `demo@genesis.local` | `Demo@12345` |
 
 `pnpm dev` starts the user-owned PostgreSQL cluster if it is down, applies
-migrations, starts both services, and seeds the demo account. Useful variants:
+migrations, starts both services, and seeds the demo account. If PostgreSQL is
+still unreachable after the auto-start attempt, `pnpm dev` **exits with a clear
+error** instead of starting the API and spamming 503s. Useful variants:
 
 ```bash
 pnpm dev:api       # API only
@@ -76,7 +78,13 @@ pnpm --filter @genesis/sync-api build
 setsid sh scripts/server/start-sync.sh \
   > "$HOME/.local/state/student-genesis/sync-api.log" 2>&1 < /dev/null &
 echo $! > "$HOME/.local/state/student-genesis/sync-api.pid"
+# Keep PostgreSQL + the sync API alive across logout/reboot (user cron, no sudo):
+sh scripts/server/install-cron.sh
 ```
+
+The watchdog runs `@reboot` and every 2 minutes. It starts the server cluster if
+`pg_isready` fails and restarts the sync API if `:8199/health` fails. It never
+starts the full app and never touches Docker/gautam.
 
 The sync API listens on `0.0.0.0:8199`. The local API reaches it with:
 
@@ -90,6 +98,12 @@ the local backend. The first push bootstraps the workspace on the server; later
 pushes send the local user's annotations/rejections and pulls bring back
 everyone else's changes. Every run is logged in `sync_runs`/`sync_conflicts`
 and shown in the Sync page history.
+
+The header **Sync** button always calls the local API first
+(`GET /api/sync/health`). If the local backend/database is down, the sync page
+shows a clear error with a Retry button; if only the server proxy is down, it
+shows “offline” and Push/Pull still attempt the call and report the exact
+failure.
 
 ## Configuration
 

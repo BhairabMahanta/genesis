@@ -58,6 +58,14 @@ export interface SyncStatus {
   lastRuns: SyncRunSummary[];
 }
 
+export interface SyncHealth {
+  localDatabase: boolean;
+  remoteProxy: boolean;
+  remoteUrl: string | null;
+  remoteSchemaVersion: number | null;
+  remoteError: string | null;
+}
+
 export interface SyncPullResult {
   runId: string;
   applied: number;

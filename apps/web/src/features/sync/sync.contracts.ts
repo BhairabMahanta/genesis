@@ -21,6 +21,14 @@ export interface SyncStatus {
   lastRuns: SyncRun[];
 }
 
+export interface SyncHealth {
+  localDatabase: boolean;
+  remoteProxy: boolean;
+  remoteUrl: string | null;
+  remoteSchemaVersion: number | null;
+  remoteError: string | null;
+}
+
 export interface SyncResult {
   runId: string;
   remoteRunId?: string;

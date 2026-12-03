@@ -2,7 +2,12 @@ import 'server-only';
 
 import type { ApiResponse } from '@/server/contracts/common';
 import { serverFetch } from '@/server/http';
-import type { SyncResult, SyncRun, SyncStatus } from './sync.contracts';
+import type { SyncHealth, SyncResult, SyncRun, SyncStatus } from './sync.contracts';
+
+export async function getSyncHealth(): Promise<SyncHealth> {
+  const res = await serverFetch<ApiResponse<SyncHealth>>('/api/sync/health');
+  return res.data;
+}
 
 export async function getSyncStatus(workspaceId: string): Promise<SyncStatus> {
   const res = await serverFetch<ApiResponse<SyncStatus>>(

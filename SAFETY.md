@@ -201,6 +201,35 @@ echo $! > "$HOME/.local/state/student-genesis/sync-api.pid"
 
 Do **not** run `pnpm dev` on this VM.
 
+### 4.6 Keep it running (watchdog + cron)
+
+The server processes are tied to the login session unless supervised. Install the
+student-owned watchdog once:
+
+```bash
+cd /home/student/annotation_tool/genesis
+sh scripts/server/install-cron.sh
+crontab -l
+```
+
+It installs:
+
+```cron
+@reboot /home/student/annotation_tool/genesis/scripts/server/watchdog.sh
+*/2 * * * * /home/student/annotation_tool/genesis/scripts/server/watchdog.sh
+```
+
+The watchdog:
+
+- starts `server-pgdata` on `55432` if `pg_isready` fails;
+- restarts `apps/sync-api` on `:8199` if `/health` fails;
+- never starts the full app and never touches Docker/gautam;
+- uses a lock file and only kills a PID if its `/proc/<pid>/cmdline` is
+  `apps/sync-api/dist/index.js`.
+
+This is a **user crontab**, no sudo, no system service, and it survives SSH
+logout and reboot.
+
 ---
 
 ## 5. Local setup (each user's laptop)
@@ -267,17 +296,32 @@ curl -s -H "Authorization: Bearer $SYNC_TOKEN" http://127.0.0.1:8199/api/sync/st
 Expected: `8199` and `55432` listening; `pg_isready` says accepting connections; health `UP`;
 status returns `schemaVersion` and workspace counts.
 
-### 7.3 Current state (2026-12-02, verified)
+### 7.3 Current state (2026-12-03, verified)
 
 | Item | Value |
 |---|---|
 | Sync API | `node apps/sync-api/dist/index.js`, `0.0.0.0:8199`, health `UP`, schema `11` |
+| Supervisor | user crontab: `@reboot` + `*/2 * * * *` → `scripts/server/watchdog.sh` |
 | Our PostgreSQL | `127.0.0.1:55432`, data `~/.local/share/student-genesis/server-pgdata` |
+| Cluster detection | `scripts/pg.sh` and `scripts/dev.mjs` auto-detect `pgdata` (laptop) vs `server-pgdata` (VM) |
 | Server DB | `student_genesis`; empty until the first local push bootstraps it |
 | Sync token | `~/.local/state/student-genesis/sync-token` (mode 600) |
 | Server env | `.env.server` at the repo root (git-ignored) |
 | System PostgreSQL | `16/main` on `127.0.0.1:5432` (created by apt, unused) |
 | Gautam's stack | Java `:8080`, Next.js `:80`, PostgreSQL, all still running |
+
+Additional behavior:
+
+- `pnpm dev` now **fails fast** if PostgreSQL is unreachable; it does not start
+  the API and spam 503s. On first run it initializes the cluster via
+  `pnpm db:setup`.
+- The local API exposes `GET /api/sync/health` with:
+  `localDatabase`, `remoteProxy`, `remoteUrl`, `remoteSchemaVersion`,
+  `remoteError`.
+- The frontend header **Sync** button always calls the local API before opening
+  `/sync`. If the local backend/database is down it shows a clear error with a
+  Retry button; if only the server proxy is down it shows “offline” and the
+  Sync buttons still attempt the call.
 
 Verification commands:
 
@@ -287,6 +331,7 @@ ss -ltnp | grep -E ':8199 |:55432 '
 curl -s http://127.0.0.1:8199/health
 curl -s -H "Authorization: Bearer $(cat "$HOME/.local/state/student-genesis/sync-token")" \
   http://127.0.0.1:8199/api/sync/status
+crontab -l | grep watchdog
 ```
 
 The sync API is reachable on the VM's LAN address (`hostname -I`, port 8199).
@@ -341,3 +386,8 @@ Never use `docker compose down`, `docker stop`, or any Docker command as rollbac
 | 2026-12-02 | `apps/sync-api` added; server sync API on `:8199` | yes |
 | 2026-12-02 | Sync bootstrap/push/pull tested end-to-end with a temporary workspace | yes |
 | 2026-12-02 | Frontend Sync button/page added; typecheck passed | yes |
+| 2026-12-03 | Diagnosed DB outage: session cleanup + `pgdata` vs `server-pgdata` | yes |
+| 2026-12-03 | `pg.sh`/`dev.mjs` auto-detect the cluster; `pnpm dev` fails fast if DB is down | yes |
+| 2026-12-03 | Watchdog + user cron (`@reboot`, every 2 min) installed; PG/API recovery tested | yes |
+| 2026-12-03 | `/api/sync/health` + frontend Sync button/status error handling added | yes |
+| 2026-12-03 | Server PostgreSQL + sync API restarted; gautam's stack untouched | yes |

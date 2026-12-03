@@ -42,10 +42,12 @@ pnpm dev
 `pnpm dev` then:
 
 1. loads `.env.local`, then `.env`;
-2. starts the user-owned PostgreSQL cluster if it is down;
-3. applies migrations (`DEV_MIGRATE=true`);
-4. starts the full API on `:8099` and Next.js on `:3000`;
-5. seeds `demo` / `Demo@12345` (`DEV_SEED_DEMO=true`).
+2. auto-detects the cluster (`pgdata` on a laptop, `server-pgdata` on the VM) and starts it if down;
+3. initializes it with `db:setup` if it has never been created;
+4. **exits with a clear error if PostgreSQL is still unreachable** (it does not start the API and spam 503s);
+5. applies migrations (`DEV_MIGRATE=true`);
+6. starts the full API on `:8099` and Next.js on `:3000`;
+7. seeds `demo` / `Demo@12345` (`DEV_SEED_DEMO=true`).
 
 No Docker is invoked at any point.
 
@@ -80,7 +82,12 @@ pnpm --filter @genesis/sync-api build
 setsid sh scripts/server/start-sync.sh \
   > "$HOME/.local/state/student-genesis/sync-api.log" 2>&1 < /dev/null &
 echo $! > "$HOME/.local/state/student-genesis/sync-api.pid"
+# Keep PostgreSQL + sync API alive across logout/reboot:
+sh scripts/server/install-cron.sh
 ```
+
+The watchdog runs `@reboot` and every 2 minutes, starts `server-pgdata` if
+`pg_isready` fails, and restarts the sync API if `:8199/health` fails.
 
 Health: `curl http://127.0.0.1:8199/health`
 Status: `curl -H "Authorization: Bearer $SYNC_TOKEN" http://127.0.0.1:8199/api/sync/status`
@@ -111,6 +118,12 @@ does the work:
 
 The server database is never accessed directly by the local app. The only
 channel is the sync API.
+
+The header **Sync** button always calls the local API first
+(`GET /api/sync/health`). If the local backend/database is down, the Sync page
+shows a clear error with a Retry button. If only the server proxy is down, it
+shows “offline” and the Push/Pull buttons still attempt the call and report the
+exact failure.
 
 ## 5. Environment variables
 
@@ -156,7 +169,25 @@ Apply with `pnpm db:migrate` (uses `DATABASE_URL` and `psql`). Do not use
 
 **`pnpm dev` says PostgreSQL is not accepting connections**
 Run `pnpm db:setup` once, or `pnpm db:start` if the cluster already exists.
-Check `pnpm db:status`.
+Check `pnpm db:status`. On the shared VM the initialized cluster is
+`server-pgdata`; `pg.sh`/`dev.mjs` auto-detect it. The empty `pgdata` directory
+is only for a laptop.
+
+**`pnpm dev` exits with “PostgreSQL is not reachable”**
+This is intentional fail-fast. It no longer starts the API and spams 503s.
+Start the database (`pnpm db:start`, or `pnpm db:setup` on first run), then
+re-run `pnpm dev`.
+
+**The server sync API keeps dying after SSH logout**
+Install the watchdog once: `sh scripts/server/install-cron.sh`, then check
+`crontab -l`. It restarts `server-pgdata` and `apps/sync-api` every 2 minutes
+and at boot.
+
+**Cannot access the server frontend through SSH**
+Forward both ports:
+`ssh -L 3000:127.0.0.1:3000 -L 8099:127.0.0.1:8099 student@<server>`, then open
+`http://localhost:3000`. If you open the frontend through the server IP instead,
+set `NEXT_PUBLIC_API_URL=http://<server-ip>:8099` and expose port 8099.
 
 **`initdb` says the directory is not empty**
 The cluster already exists. Use `pnpm db:start`; to reset, stop it and remove

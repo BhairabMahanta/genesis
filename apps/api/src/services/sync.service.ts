@@ -6,6 +6,7 @@ import { localSchemaVersion, syncPool } from "../store/sync-db.js";
 import { onWsdAnnotationChanged } from "./document.service.js";
 import { requireAdmin, requireMember } from "./workspace.service.js";
 import type {
+  SyncHealth,
   SyncPullResult,
   SyncPushPayload,
   SyncPushResult,
@@ -769,6 +770,45 @@ async function remoteWorkspaceExists(workspaceId: string): Promise<boolean> {
     data?: { workspaces?: Array<{ id: string }> };
   };
   return Boolean(body.data?.workspaces?.some((workspace) => workspace.id === workspaceId));
+}
+
+export async function getSyncHealth(): Promise<SyncHealth> {
+  let localDatabase = false;
+  try {
+    await syncPool.query("SELECT 1");
+    localDatabase = true;
+  } catch {
+    localDatabase = false;
+  }
+
+  const remoteUrl = config.syncRemoteUrl.trim();
+  let remoteProxy = false;
+  let remoteSchemaVersion: number | null = null;
+  let remoteError: string | null = null;
+
+  if (!remoteUrl || !config.syncRemoteToken.trim()) {
+    remoteError =
+      "SYNC_REMOTE_URL / SYNC_REMOTE_TOKEN are not configured on the local API.";
+  } else {
+    try {
+      const response = await remoteFetch("/api/sync/status");
+      const body = (await response.json()) as {
+        data?: { schemaVersion?: number };
+      };
+      remoteProxy = true;
+      remoteSchemaVersion = body.data?.schemaVersion ?? null;
+    } catch (error) {
+      remoteError = (error as Error).message;
+    }
+  }
+
+  return {
+    localDatabase,
+    remoteProxy,
+    remoteUrl: remoteUrl || null,
+    remoteSchemaVersion,
+    remoteError,
+  };
 }
 
 export async function getSyncStatus(

@@ -65,6 +65,8 @@ pnpm --filter @genesis/sync-api build
 setsid sh scripts/server/start-sync.sh \
   > "$HOME/.local/state/student-genesis/sync-api.log" 2>&1 < /dev/null &
 echo $! > "$HOME/.local/state/student-genesis/sync-api.pid"
+# Keep PostgreSQL + the sync API alive across logout/reboot:
+sh scripts/server/install-cron.sh
 ```
 
 Never run `pnpm dev` on the shared VM.
@@ -74,7 +76,9 @@ Never run `pnpm dev` on the shared VM.
 `pnpm dev` runs `scripts/dev.mjs`, which:
 
 - loads `.env.local`, then `.env`;
-- starts the user-owned PostgreSQL cluster if `DEV_PG_AUTO=true`;
+- auto-detects `pgdata` (laptop) vs `server-pgdata` (VM) and starts the cluster if `DEV_PG_AUTO=true`;
+- initializes the cluster via `db:setup` on first run;
+- **exits with a clear error if PostgreSQL is still unreachable** (no API 503 spam);
 - applies migrations if `DEV_MIGRATE=true`;
 - starts the full API (`tsx watch src/index.ts`) on `:8099`;
 - starts Next dev on `:3000`;
@@ -85,6 +89,7 @@ No Docker, no compose, no container checks.
 ## Sync architecture
 
 - Local: `apps/api` owns the local PostgreSQL and exposes
+  `/api/sync/health` plus
   `/api/workspaces/:id/sync/{status,runs,pull,push}`.
 - Server: `apps/sync-api` owns the server PostgreSQL and exposes
   `/api/sync/{status,snapshot,merge,bootstrap,runs,conflicts}`.
@@ -95,6 +100,9 @@ No Docker, no compose, no container checks.
   server; later pushes send the local user's annotations/rejections.
 - Pull merges the server snapshot into the local DB (last-write-wins, conflicts
   logged in `sync_conflicts`).
+- The header **Sync** button always calls `/api/sync/health` before opening
+  `/sync`. Local DB/API failures show a Retry card; a down proxy shows
+  “offline” while Push/Pull still attempt the call and report the exact error.
 - Frontend changes are limited to the **Sync** button in the home header and
   the `/sync` page. Normal annotation UI is unchanged.
 

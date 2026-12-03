@@ -18,6 +18,7 @@ import {
 import { useAuth, useRequireAuth } from '@/features/auth/auth.provider';
 import { WorkspaceResponse, CreateWorkspaceRequest } from '@/features/workspace/workspace.contracts';
 import { createWorkspaceAction } from '@/features/workspace/workspace.actions';
+import { getSyncHealthAction } from '@/features/sync/sync.actions';
 import {
   Search,
   Plus,
@@ -59,6 +60,7 @@ export function HomeClient({ initialWorkspaces }: HomeClientProps) {
   const [createError, setCreateError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isSyncChecking, setIsSyncChecking] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -114,6 +116,22 @@ export function HomeClient({ initialWorkspaces }: HomeClientProps) {
       await logout();
     } finally {
       setIsLoggingOut(false);
+    }
+  };
+
+  /**
+   * Always hit the local backend before opening the sync page. If the local
+   * API/database or the sync proxy is down, the sync page shows the exact
+   * error instead of pretending the button worked.
+   */
+  const handleOpenSync = async () => {
+    if (isSyncChecking) return;
+    setIsSyncChecking(true);
+    try {
+      await getSyncHealthAction();
+    } finally {
+      setIsSyncChecking(false);
+      router.push('/sync');
     }
   };
 
@@ -203,11 +221,16 @@ export function HomeClient({ initialWorkspaces }: HomeClientProps) {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => router.push('/sync')}
+              onClick={() => void handleOpenSync()}
+              disabled={isSyncChecking}
               className="h-9 rounded-xl gap-2 text-xs border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs text-slate-700 dark:text-slate-300"
             >
-              <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden sm:inline">Sync</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-slate-500 ${isSyncChecking ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">
+                {isSyncChecking ? 'Checking…' : 'Sync'}
+              </span>
             </Button>
             <NotificationDropdown />
 
