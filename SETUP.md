@@ -8,7 +8,9 @@ shared VM also runs gautam's production stack, which must not be touched.
 
 - Node.js **20+** (22 recommended)
 - pnpm **11**
-- PostgreSQL **16** binaries (`psql`, `initdb`, `pg_ctl`)
+- PostgreSQL **16** binaries for the POSIX `pg.sh` helper (`psql`, `initdb`,
+  `pg_ctl`). If you already have a PostgreSQL server (native or Docker),
+  `pnpm dev` only needs `DATABASE_URL`; migrations run through Node + `pg`.
 - Linux/macOS shell for the `scripts/pg.sh` helper (Windows: use WSL, or point
   `DATABASE_URL` at an existing PostgreSQL and set `DEV_PG_AUTO=false`)
 
@@ -51,6 +53,12 @@ pnpm dev
 
 No Docker is invoked at any point.
 
+**Windows:** `pnpm dev` runs migrations through Node + `pg`, so it does **not**
+need `sh` or `psql`. If you already have PostgreSQL running (native or the old
+Docker DB), set `DATABASE_URL` and run `pnpm dev`. `pnpm db:setup` / `pg.sh` are
+POSIX helpers; on Windows use WSL or point `DATABASE_URL` at your existing
+database.
+
 ### Manual database control
 
 ```bash
@@ -59,7 +67,7 @@ pnpm db:start      # pg_ctl start
 pnpm db:stop       # pg_ctl stop
 pnpm db:status     # pg_isready
 pnpm db:create     # createdb
-pnpm db:migrate    # psql V1-V11
+pnpm db:migrate    # Node + pg, V1-V11
 pnpm db:setup      # all of the above
 ```
 
@@ -162,7 +170,8 @@ node -e "console.log(require('crypto').randomBytes(36).toString('base64url'))"
 - `V10__sync.sql` — `sync_runs`, `sync_conflicts`, `sync_state`.
 - `V11__sync_conflict_resolution_text.sql` — widen the conflict resolution.
 
-Apply with `pnpm db:migrate` (uses `DATABASE_URL` and `psql`). Do not use
+Apply with `pnpm db:migrate` (Node + `pg`; it uses `DATABASE_URL` and does not
+need `psql` or `sh`). Do not use
 `prisma migrate` or `prisma db push`; Prisma is only a query client.
 
 ## 7. Troubleshooting
@@ -194,9 +203,10 @@ The cluster already exists. Use `pnpm db:start`; to reset, stop it and remove
 only `~/.local/share/student-genesis/pgdata` (back up first).
 
 **`psql: command not found`**
-Install PostgreSQL 16 (`sudo apt install postgresql postgresql-contrib`). The
-user-owned cluster still runs under your account; the system cluster on `5432`
-is not used.
+`pnpm dev` migrations do **not** use `psql`; they run through Node + `pg`.
+`psql` is only needed by the POSIX `pg.sh` helper (`db:setup`, `db:start`) to
+create/check the user-owned cluster. On Windows, use an existing PostgreSQL
+(native or Docker), set `DATABASE_URL`, and run `pnpm dev`.
 
 **Sync says schema version mismatch**
 Both sides must be on the same migration. Run `pnpm db:migrate` locally and

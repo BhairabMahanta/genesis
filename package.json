@@ -17,7 +17,7 @@
     "db:stop": "sh scripts/pg.sh stop",
     "db:status": "sh scripts/pg.sh status",
     "db:create": "sh scripts/pg.sh create",
-    "db:migrate": "sh scripts/db-migrate.sh",
+    "db:migrate": "node apps/api/scripts/db-migrate.mjs",
     "db:setup": "sh scripts/pg.sh setup",
     "build": "pnpm --filter \"@genesis/*\" build",
     "lint": "pnpm --filter \"@genesis/*\" lint",

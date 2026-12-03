@@ -107,6 +107,8 @@ function run(command, args, options = {}) {
   const stderr = (result.stderr ?? "").trim();
   return {
     ok: result.status === 0 && !result.error,
+    status: result.status,
+    error: result.error,
     stdout,
     stderr,
     out: [stdout, stderr].filter(Boolean).join("\n"),
@@ -195,6 +197,13 @@ async function ensureDatabase() {
     (process.env.DEV_PG_AUTO ?? "true").toLowerCase(),
   );
 
+  if (process.platform === "win32" && local && !(await databaseReachable())) {
+    fatal(
+      "PostgreSQL is not reachable on Windows. Start your existing PostgreSQL service/container and set DATABASE_URL. " +
+        "The user-owned `pg.sh` helper is POSIX-only; migrations run through Node and do not need `psql`.",
+    );
+  }
+
   if (local && auto && !(await databaseReachable())) {
     if (!clusterInitialized()) {
       console.log(`[dev] PostgreSQL cluster not initialized at ${baseEnv.PGDATA_DIR}`);
@@ -224,14 +233,19 @@ async function ensureDatabase() {
 
   if (!["false", "0", "no", "off"].includes((process.env.DEV_MIGRATE ?? "true").toLowerCase())) {
     console.log("[dev] applying migrations...");
-    const migrated = run("sh", [path.join(root, "scripts", "db-migrate.sh")]);
+    const migrated = run(process.execPath, [
+      path.join(root, "apps/api/scripts/db-migrate.mjs"),
+    ]);
     if (migrated.out) {
       for (const line of migrated.out.split(/\r?\n/)) {
-        if (line.trim()) console.log(`[migrate] ${line}`);
+        if (line.trim()) console.log(line);
       }
     }
     if (!migrated.ok) {
-      fatal("migrations failed; fix the database and re-run `pnpm dev`.");
+      if (migrated.error) {
+        console.error(`[migrate] ${migrated.error.message}`);
+      }
+      fatal("migrations failed; see the error above and re-run `pnpm dev`.");
     }
   }
 }

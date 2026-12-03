@@ -122,7 +122,7 @@ case "${1:-}" in
     init_cluster
     start_cluster
     create_database
-    DATABASE_URL="$DATABASE_URL" sh "$(dirname "$0")/db-migrate.sh"
+    DATABASE_URL="$DATABASE_URL" node "$(dirname "$0")/../apps/api/scripts/db-migrate.mjs"
     ;;
   logs) tail -n 100 -f "$PGLOG" ;;
   *)

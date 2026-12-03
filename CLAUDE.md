@@ -49,7 +49,7 @@ pnpm dev:web        # frontend only
 pnpm db:start       # start the user-owned cluster
 pnpm db:stop        # stop it
 pnpm db:status      # pg_isready
-pnpm db:migrate     # apply V1-V11 with psql
+pnpm db:migrate     # apply V1-V11 with Node + pg (no psql)
 pnpm --filter @genesis/api test
 pnpm --filter @genesis/api typecheck
 pnpm --filter @genesis/sync-api typecheck
