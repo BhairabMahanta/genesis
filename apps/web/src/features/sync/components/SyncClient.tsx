@@ -21,10 +21,17 @@ import {
 } from '@/components/ui/card';
 import type { ActionResult } from '@/server/contracts/common';
 import { WorkspaceResponse } from '@/features/workspace/workspace.contracts';
-import type { SyncHealth, SyncResult, SyncRun, SyncStatus } from '../sync.contracts';
+import type {
+  SyncConflict,
+  SyncHealth,
+  SyncResult,
+  SyncRun,
+  SyncStatus,
+} from '../sync.contracts';
 import {
   getSyncHealthAction,
   getSyncStatusAction,
+  listSyncConflictsAction,
   listSyncRunsAction,
   pullAction,
   pushAction,
@@ -55,6 +62,7 @@ export function SyncClient({ workspaces, initialError = null }: SyncClientProps)
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [health, setHealth] = useState<SyncHealth | null>(null);
   const [runs, setRuns] = useState<SyncRun[]>([]);
+  const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [busy, setBusy] = useState<Busy>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialError);
@@ -78,10 +86,11 @@ export function SyncClient({ workspaces, initialError = null }: SyncClientProps)
   const load = useCallback(async (workspaceId: string) => {
     if (!workspaceId) return;
     setError(null);
-    const [statusResult, runsResult, healthResult] = await Promise.all([
+    const [statusResult, runsResult, healthResult, conflictsResult] = await Promise.all([
       getSyncStatusAction(workspaceId),
       listSyncRunsAction(workspaceId),
       getSyncHealthAction(),
+      listSyncConflictsAction(workspaceId),
     ]);
 
     if (healthResult.ok) {
@@ -102,6 +111,9 @@ export function SyncClient({ workspaces, initialError = null }: SyncClientProps)
     }
     if (runsResult.ok) {
       setRuns(runsResult.data);
+    }
+    if (conflictsResult.ok) {
+      setConflicts(conflictsResult.data);
     }
   }, []);
 
@@ -288,6 +300,27 @@ export function SyncClient({ workspaces, initialError = null }: SyncClientProps)
                     <span>{message}</span>
                   </div>
                 )}
+
+                <div className="grid grid-cols-1 gap-2 text-xs text-slate-500 dark:text-slate-400 sm:grid-cols-3">
+                  <div>
+                    Pending local changes:{' '}
+                    <span className="font-mono text-slate-700 dark:text-slate-300">
+                      {status?.pendingChanges ?? 0}
+                    </span>
+                  </div>
+                  <div>
+                    Server has newer changes:{' '}
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      {status?.hasRemoteChanges ? 'yes' : 'no'}
+                    </span>
+                  </div>
+                  <div>
+                    Cursors:{' '}
+                    <span className="font-mono">
+                      sent {status?.lastSentSeq ?? 0} / remote {status?.lastRemoteSeq ?? 0}
+                    </span>
+                  </div>
+                </div>
               </CardContent>
             </Card>
 
@@ -397,6 +430,53 @@ export function SyncClient({ workspaces, initialError = null }: SyncClientProps)
                             <td className="py-2 pr-4">{run.applied}</td>
                             <td className="py-2 pr-4">{run.skipped}</td>
                             <td className="py-2 pr-4">{run.conflicts}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Conflicts</CardTitle>
+                <CardDescription>
+                  Same row changed on both sides. The newer value wins; the conflict is
+                  logged here.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {conflicts.length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    No conflicts.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          <th className="py-2 pr-4">When</th>
+                          <th className="py-2 pr-4">Entity</th>
+                          <th className="py-2 pr-4">Resolution</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {conflicts.map((conflict) => (
+                          <tr
+                            key={conflict.id}
+                            className="border-t border-slate-100 dark:border-slate-800"
+                          >
+                            <td className="py-2 pr-4 whitespace-nowrap">
+                              {formatDate(conflict.createdAt)}
+                            </td>
+                            <td className="py-2 pr-4 font-mono text-xs">
+                              {conflict.entity}
+                            </td>
+                            <td className="py-2 pr-4 text-xs">
+                              {conflict.resolution ?? '—'}
+                            </td>
                           </tr>
                         ))}
                       </tbody>

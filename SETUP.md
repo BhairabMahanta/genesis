@@ -30,7 +30,7 @@ npm install -g pnpm@11.24.0
 ```bash
 git clone <repo> && cd genesis
 pnpm install
-pnpm db:setup      # user-owned cluster on :55432 + database + V1-V11
+pnpm db:setup      # user-owned cluster on :55432 + database + V1-V12
 pnpm dev
 ```
 
@@ -67,7 +67,7 @@ pnpm db:start      # pg_ctl start
 pnpm db:stop       # pg_ctl stop
 pnpm db:status     # pg_isready
 pnpm db:create     # createdb
-pnpm db:migrate    # Node + pg, V1-V11
+pnpm db:migrate    # Node + pg, V1-V12
 pnpm db:setup      # all of the above
 ```
 
@@ -116,13 +116,14 @@ SYNC_REMOTE_TOKEN=<server SYNC_TOKEN>
 Then use the **Sync** button in the frontend header (or `/sync`). The local API
 does the work:
 
-- **Push** sends the local user's annotations/rejections and the workspace's
-  senses. If the server does not have the workspace yet, it bootstraps the
-  workspace/users/documents/tokens/senses first.
-- **Pull** fetches the server snapshot and merges it into the local database.
+- **Push** bootstraps the workspace/users/documents/tokens/senses on the first
+  run. After that it sends only local outbox changes for the workspace
+  (senses/annotations/rejections), including deletes.
+- **Pull** uses a full snapshot the first time, then fetches only changes after
+  the local cursor.
 - **Sync both** = push, then pull.
-- Every run is logged in `sync_runs` / `sync_conflicts` and shown in the Sync
-  page history.
+- Every run is logged in `sync_runs`; conflicts are in `sync_conflicts` and
+  shown in the Sync page conflict list.
 
 The server database is never accessed directly by the local app. The only
 channel is the sync API.
@@ -169,6 +170,8 @@ node -e "console.log(require('crypto').randomBytes(36).toString('base64url'))"
 - `apps/api/db/migrations/V9+` — TypeScript-owned migrations.
 - `V10__sync.sql` — `sync_runs`, `sync_conflicts`, `sync_state`.
 - `V11__sync_conflict_resolution_text.sql` — widen the conflict resolution.
+- `V12__sync_outbox.sql` — incremental WSD outbox, triggers, and `sync_peers`
+  cursors (captures inserts/updates/deletes).
 
 Apply with `pnpm db:migrate` (Node + `pg`; it uses `DATABASE_URL` and does not
 need `psql` or `sh`). Do not use
@@ -211,6 +214,12 @@ create/check the user-owned cluster. On Windows, use an existing PostgreSQL
 **Sync says schema version mismatch**
 Both sides must be on the same migration. Run `pnpm db:migrate` locally and
 apply the same migrations to the server database, then restart the sync API.
+
+**Push returns 409 “A server user with email … already exists”**
+The shared server has a user with the same email/username but a different UUID.
+This is an identity collision, not a network error. Rename/remove the existing
+server user (for example the demo user) or use a matching local account. The
+bootstrap does not merge two different user IDs automatically.
 
 **Sync says it cannot reach the server**
 Check `SYNC_REMOTE_URL`, the server's `:8199` listener, and the network path

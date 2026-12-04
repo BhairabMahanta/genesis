@@ -19,6 +19,11 @@ export interface SyncStatus {
   remoteSchemaVersion: number | null;
   remoteError: string | null;
   lastRuns: SyncRun[];
+  pendingChanges: number;
+  lastSentSeq: number;
+  lastRemoteSeq: number;
+  remoteLatestSeq: number | null;
+  hasRemoteChanges: boolean;
 }
 
 export interface SyncHealth {
@@ -29,6 +34,16 @@ export interface SyncHealth {
   remoteError: string | null;
 }
 
+export interface SyncConflict {
+  id: string;
+  entity: string;
+  entityId: string;
+  resolution: string | null;
+  createdAt: string;
+  localPayload: Record<string, unknown> | null;
+  remotePayload: Record<string, unknown> | null;
+}
+
 export interface SyncResult {
   runId: string;
   remoteRunId?: string;
@@ -36,4 +51,9 @@ export interface SyncResult {
   skipped: number;
   conflicts: number;
   details: Record<string, unknown>;
+  conflictDetails?: Array<{
+    entity: string;
+    entityId: string;
+    resolution: string;
+  }>;
 }

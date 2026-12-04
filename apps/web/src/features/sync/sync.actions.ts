@@ -2,10 +2,11 @@
 
 import type { ActionResult } from '@/server/contracts/common';
 import { toActionError } from '@/server/contracts/common';
-import type { SyncHealth, SyncResult, SyncRun, SyncStatus } from './sync.contracts';
+import type { SyncConflict, SyncHealth, SyncResult, SyncRun, SyncStatus } from './sync.contracts';
 import {
   getSyncHealth,
   getSyncStatus,
+  listSyncConflicts,
   listSyncRuns,
   pullWorkspace,
   pushWorkspace,
@@ -16,6 +17,16 @@ export async function getSyncHealthAction(): Promise<ActionResult<SyncHealth>> {
     return { ok: true, data: await getSyncHealth() };
   } catch (error) {
     return toActionError(error, 'Failed to reach the local backend');
+  }
+}
+
+export async function listSyncConflictsAction(
+  workspaceId: string,
+): Promise<ActionResult<SyncConflict[]>> {
+  try {
+    return { ok: true, data: await listSyncConflicts(workspaceId) };
+  } catch (error) {
+    return toActionError(error, 'Failed to load sync conflicts');
   }
 }
 

@@ -1,8 +1,9 @@
 import { pool, getSchemaVersion } from "./db.js";
 import type { SyncRunSummary, SyncStatus, SyncWorkspaceSummary } from "./types.js";
 
-export async function getStatus(): Promise<SyncStatus> {
+export async function getStatus(excludePeer = ""): Promise<SyncStatus> {
   const schemaVersion = await getSchemaVersion();
+  const excludeOrigin = excludePeer === "" ? "" : `remote:${excludePeer}`;
   const result = await pool.query<{
     id: string;
     name: string;
@@ -11,13 +12,20 @@ export async function getStatus(): Promise<SyncStatus> {
     document_count: number;
     sense_count: number;
     annotation_count: number;
+    latest_seq: string;
+    foreign_seq: string;
   }>(
     `SELECT w.id, w.name, w.annotation_type, w.status,
             (SELECT count(*)::int FROM documents d WHERE d.workspace_id = w.id) AS document_count,
             (SELECT count(*)::int FROM wsd_sense s WHERE s.workspace_id = w.id) AS sense_count,
-            (SELECT count(*)::int FROM wsd_annotation a WHERE a.workspace_id = w.id) AS annotation_count
+            (SELECT count(*)::int FROM wsd_annotation a WHERE a.workspace_id = w.id) AS annotation_count,
+            (SELECT COALESCE(MAX(o.seq), 0)::bigint FROM sync_outbox o WHERE o.workspace_id = w.id) AS latest_seq,
+            (SELECT COALESCE(MAX(o.seq), 0)::bigint FROM sync_outbox o
+              WHERE o.workspace_id = w.id
+                AND ($1 = '' OR o.origin IS DISTINCT FROM $1)) AS foreign_seq
        FROM workspaces w
       ORDER BY w.name ASC`,
+    [excludeOrigin],
   );
 
   const workspaces: SyncWorkspaceSummary[] = result.rows.map((row) => ({
@@ -28,6 +36,8 @@ export async function getStatus(): Promise<SyncStatus> {
     documentCount: row.document_count,
     senseCount: row.sense_count,
     annotationCount: row.annotation_count,
+    latestSeq: Number(row.latest_seq ?? 0),
+    foreignLatestSeq: Number(row.foreign_seq ?? 0),
   }));
 
   return { schemaVersion, now: new Date().toISOString(), workspaces };

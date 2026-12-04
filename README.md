@@ -43,7 +43,7 @@ Prerequisites: Node 20+ (22 recommended), pnpm 11, and PostgreSQL 16 binaries.
 ```bash
 pnpm install
 pnpm db:setup      # creates ~/.local/share/student-genesis/pgdata on :55432,
-                   # creates student_genesis, applies V1-V11
+                   # creates student_genesis, applies V1-V12
 pnpm dev           # full API :8099 + frontend :3000
 ```
 
@@ -105,6 +105,12 @@ shows a clear error with a Retry button; if only the server proxy is down, it
 shows “offline” and Push/Pull still attempt the call and report the exact
 failure.
 
+After the first bootstrap, sync is **incremental**: PostgreSQL triggers write
+only changed WSD rows (senses, annotations, rejections) into a `sync_outbox`,
+including deletes. Push and pull exchange changes after per-workspace cursors
+instead of whole snapshots. The Sync page shows pending/remote counts and a
+conflict list.
+
 ## Configuration
 
 | Variable | Used by | Purpose |
@@ -130,7 +136,8 @@ The schema authority is SQL, not Prisma:
 - `apps/api/db/migrations/baseline/V1-V8` — baseline schema (formerly the
   Flyway files inside `legacy/genesis-java`).
 - `apps/api/db/migrations/V9+` — TypeScript-owned migrations, including
-  `V10__sync.sql` (sync logs) and `V11__sync_conflict_resolution_text.sql`.
+  `V10__sync.sql` (sync logs), `V11__sync_conflict_resolution_text.sql`, and
+  `V12__sync_outbox.sql` (incremental WSD outbox + cursors).
 
 Apply them with `pnpm db:migrate` (Node + `pg`; no `psql`/`sh` required). Do **not**
 use `prisma migrate` or `prisma db push`.

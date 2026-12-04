@@ -4,6 +4,7 @@ export interface SyncSnapshot {
   schemaVersion: number;
   workspaceId: string;
   generatedAt: string;
+  latestSeq?: number;
   workspace: SyncRecord;
   users: SyncRecord[];
   members: SyncRecord[];
@@ -56,6 +57,39 @@ export interface SyncStatus {
   remoteSchemaVersion: number | null;
   remoteError: string | null;
   lastRuns: SyncRunSummary[];
+  pendingChanges: number;
+  lastSentSeq: number;
+  lastRemoteSeq: number;
+  remoteLatestSeq: number | null;
+  hasRemoteChanges: boolean;
+}
+
+export interface SyncChange {
+  seq: number;
+  workspace_id: string;
+  entity: string;
+  entity_id: string;
+  op: "INSERT" | "UPDATE" | "DELETE";
+  payload: SyncRecord | null;
+  origin: string;
+  changed_at: string;
+}
+
+export interface SyncChangesPage {
+  changes: SyncChange[];
+  nextSeq: number;
+  latestSeq: number;
+  hasMore: boolean;
+}
+
+export interface SyncConflict {
+  id: string;
+  entity: string;
+  entityId: string;
+  resolution: string | null;
+  createdAt: string;
+  localPayload: SyncRecord | null;
+  remotePayload: SyncRecord | null;
 }
 
 export interface SyncHealth {
@@ -74,11 +108,18 @@ export interface SyncPullResult {
   details: Record<string, { applied: number; skipped: number }>;
 }
 
+export interface SyncConflictDetail {
+  entity: string;
+  entityId: string;
+  resolution: string;
+}
+
 export interface SyncPushResult {
   runId: string;
-  remoteRunId: string;
+  remoteRunId?: string;
   applied: number;
   skipped: number;
   conflicts: number;
   details: Record<string, unknown>;
+  conflictDetails?: SyncConflictDetail[];
 }

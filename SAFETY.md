@@ -170,7 +170,7 @@ PGDATA_DIR="$HOME/.local/share/student-genesis/server-pgdata" sh scripts/pg.sh s
 ```
 
 This runs `initdb`, writes the cluster config (port `55432`, loopback only),
-starts it, creates `student_genesis`, and applies V1–V11. It never touches the
+starts it, creates `student_genesis`, and applies V1–V12. It never touches the
 system cluster on `5432`.
 
 ### 4.4 Apply migrations
@@ -264,15 +264,18 @@ All endpoints require `Authorization: Bearer $SYNC_TOKEN` except `/health`.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | liveness + DB check |
-| GET | `/api/sync/status` | schema version, workspace list, counts |
+| GET | `/api/sync/status` | schema version, workspace list, outbox heads |
 | GET | `/api/sync/snapshot?workspaceId=...` | full workspace snapshot for pull/bootstrap |
-| POST | `/api/sync/merge` | push local annotations/rejections/senses |
+| GET | `/api/sync/changes?workspaceId=...&since=...` | incremental outbox changes |
+| POST | `/api/sync/apply` | apply incremental inserts/updates/deletes |
+| POST | `/api/sync/merge` | legacy full WSD push |
 | POST | `/api/sync/bootstrap` | first-time workspace/structure upload |
 | GET | `/api/sync/runs?workspaceId=...` | sync history |
 | GET | `/api/sync/conflicts?workspaceId=...` | conflict log |
 
-The local API exposes `/api/workspaces/:id/sync/{status,runs,pull,push}` to the
-frontend and calls the server sync API with `SYNC_TOKEN`.
+The local API exposes
+`/api/workspaces/:id/sync/{status,runs,conflicts,pull,push}` to the frontend
+and calls the server sync API with `SYNC_TOKEN`.
 
 ---
 
@@ -304,11 +307,12 @@ status returns `schemaVersion` and workspace counts.
 
 | Item | Value |
 |---|---|
-| Sync API | `node apps/sync-api/dist/index.js`, `0.0.0.0:8199`, health `UP`, schema `11` |
+| Sync API | `node apps/sync-api/dist/index.js`, `0.0.0.0:8199`, health `UP`, schema `12` |
 | Supervisor | user crontab: `@reboot` + `*/2 * * * *` → `scripts/server/watchdog.sh` |
 | Our PostgreSQL | `127.0.0.1:55432`, data `~/.local/share/student-genesis/server-pgdata` |
 | Cluster detection | `scripts/pg.sh` and `scripts/dev.mjs` auto-detect `pgdata` (laptop) vs `server-pgdata` (VM) |
-| Server DB | `student_genesis`; empty until the first local push bootstraps it |
+| Server DB | `student_genesis`; currently has the demo workspace; the first local push bootstraps the local workspace |
+| Incremental sync | V12 `sync_outbox` + triggers on WSD tables; `sync_peers` cursors; deletes captured |
 | Sync token | `~/.local/state/student-genesis/sync-token` (mode 600) |
 | Server env | `.env.server` at the repo root (git-ignored) |
 | System PostgreSQL | `16/main` on `127.0.0.1:5432` (created by apt, unused) |
@@ -329,6 +333,10 @@ Additional behavior:
   `/sync`. If the local backend/database is down it shows a clear error with a
   Retry button; if only the server proxy is down it shows “offline” and the
   Sync buttons still attempt the call.
+- After the first bootstrap, pushes/pulls are incremental: only changed WSD
+  rows (senses/annotations/rejections, including deletes) are exchanged by
+  outbox sequence. The Sync page shows pending/remote counts and a conflicts
+  table.
 
 Verification commands:
 
@@ -387,7 +395,7 @@ Never use `docker compose down`, `docker stop`, or any Docker command as rollbac
 |---|---|---|
 | 2026-12-02 | Safety file created; baseline recorded | yes |
 | 2026-12-02 | PostgreSQL 16 + Node 22/pnpm installed under `/home/student` | yes |
-| 2026-12-02 | User-owned server cluster on `:55432`; V1–V11 applied | yes |
+| 2026-12-02 | User-owned server cluster on `:55432`; V1–V12 applied | yes |
 | 2026-12-02 | `legacy/` removed after baseline migration copy | yes |
 | 2026-12-02 | Docker files removed from this repo | yes |
 | 2026-12-02 | `apps/sync-api` added; server sync API on `:8199` | yes |
@@ -398,4 +406,7 @@ Never use `docker compose down`, `docker stop`, or any Docker command as rollbac
 | 2026-12-03 | Watchdog + user cron (`@reboot`, every 2 min) installed; PG/API recovery tested | yes |
 | 2026-12-03 | `/api/sync/health` + frontend Sync button/status error handling added | yes |
 | 2026-12-03 | Node/`pg` migration runner added; `pnpm dev` no longer needs `sh`/`psql` | yes |
-| 2026-12-03 | Server PostgreSQL + sync API restarted; gautam's stack untouched | yes |
+| 2026-12-03 | Server demo identity collision diagnosed; demo user renamed; bootstrap 409 guard added | yes |
+| 2026-12-03 | V12 outbox/triggers/cursors: incremental push, pull, and deletes tested | yes |
+| 2026-12-03 | Sync page pending/remote counts + conflict list added; typecheck passed | yes |
+| 2026-12-03 | Server PostgreSQL + sync API restarted (schema 12); gautam's stack untouched | yes |

@@ -23,6 +23,7 @@ export async function buildSnapshot(workspaceId: string): Promise<SyncSnapshot> 
 
   const [
     schemaVersion,
+    latest,
     users,
     members,
     storedFiles,
@@ -34,6 +35,10 @@ export async function buildSnapshot(workspaceId: string): Promise<SyncSnapshot> 
     rejections,
   ] = await Promise.all([
     getSchemaVersion(),
+    pool.query<{ latest: string }>(
+      "SELECT COALESCE(MAX(seq), 0)::bigint AS latest FROM sync_outbox WHERE workspace_id = $1::uuid",
+      [workspaceId],
+    ),
     pool.query(
       `SELECT id, username, email, first_name, last_name, enabled,
               organization_name, created_at, updated_at
@@ -75,6 +80,7 @@ export async function buildSnapshot(workspaceId: string): Promise<SyncSnapshot> 
     schemaVersion,
     workspaceId,
     generatedAt: new Date().toISOString(),
+    latestSeq: Number(latest.rows[0]?.latest ?? 0),
     workspace: workspace.rows[0] as Record<string, unknown>,
     users: users.rows as Record<string, unknown>[],
     members: members.rows as Record<string, unknown>[],

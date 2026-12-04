@@ -3,12 +3,23 @@ import type { PoolClient } from "pg";
 import { BadRequestException } from "../common/errors.js";
 import { config } from "../config.js";
 import { localSchemaVersion, syncPool } from "../store/sync-db.js";
+import {
+  getCursor,
+  listLocalChanges,
+  listLocalConflicts,
+  localOutboxMax,
+  localPendingCount,
+  upsertCursor,
+} from "../store/sync-db.js";
 import { onWsdAnnotationChanged } from "./document.service.js";
+import { applyLocalChanges } from "./sync-apply.js";
 import { requireAdmin, requireMember } from "./workspace.service.js";
 import type {
+  SyncChange,
+  SyncChangesPage,
+  SyncConflict,
   SyncHealth,
   SyncPullResult,
-  SyncPushPayload,
   SyncPushResult,
   SyncRecord,
   SyncRunSummary,
@@ -70,10 +81,14 @@ function remoteToken(): string {
   return token;
 }
 
-async function remoteFetch(path: string, init: RequestInit = {}): Promise<Response> {
+async function remoteFetch(
+  path: string,
+  init: RequestInit = {},
+  peerId = config.syncPeerId || "local",
+): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${remoteToken()}`);
-  headers.set("X-Sync-Peer", config.syncPeerId || "local");
+  headers.set("X-Sync-Peer", peerId);
   if (typeof init.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -185,6 +200,9 @@ async function applySnapshot(
   runId: string,
   workspaceId: string,
 ): Promise<ApplyCounts> {
+  // Snapshot rows are remote data; do not echo them into the local outbox.
+  await client.query("SELECT set_config('app.sync_suppress', 'on', true)");
+
   const details: ApplyCounts["details"] = {
     users: { applied: 0, skipped: 0 },
     workspace: { applied: 0, skipped: 0 },
@@ -712,9 +730,24 @@ async function buildLocalSnapshot(workspaceId: string): Promise<SyncSnapshot> {
   ] = await Promise.all([
     localSchemaVersion(),
     syncPool.query(
-      `SELECT id, username, email, first_name, last_name, enabled,
-              organization_name, created_at, updated_at
-         FROM users ORDER BY created_at ASC`,
+      `SELECT u.id, u.username, u.email, u.first_name, u.last_name, u.enabled,
+              u.organization_name, u.created_at, u.updated_at
+         FROM users u
+        WHERE u.id = (SELECT owner_id FROM workspaces WHERE id = $1::uuid)
+           OR EXISTS (
+                SELECT 1 FROM workspace_members m
+                 WHERE m.workspace_id = $1::uuid AND m.user_id = u.id
+              )
+           OR EXISTS (
+                SELECT 1 FROM wsd_annotation a
+                 WHERE a.workspace_id = $1::uuid AND a.annotator_id = u.id::text
+              )
+           OR EXISTS (
+                SELECT 1 FROM wsd_sense_rejection r
+                 WHERE r.workspace_id = $1::uuid AND r.annotator_id = u.id::text
+              )
+        ORDER BY u.created_at ASC`,
+      [workspaceId],
     ),
     syncPool.query("SELECT * FROM workspace_members WHERE workspace_id = $1::uuid", [workspaceId]),
     syncPool.query(
@@ -764,12 +797,18 @@ async function buildLocalSnapshot(workspaceId: string): Promise<SyncSnapshot> {
   };
 }
 
-async function remoteWorkspaceExists(workspaceId: string): Promise<boolean> {
+async function remoteWorkspaceInfo(
+  workspaceId: string,
+): Promise<{ exists: boolean; latestSeq: number }> {
   const response = await remoteFetch("/api/sync/status");
   const body = (await response.json()) as {
-    data?: { workspaces?: Array<{ id: string }> };
+    data?: { workspaces?: Array<{ id: string; latestSeq?: number }> };
   };
-  return Boolean(body.data?.workspaces?.some((workspace) => workspace.id === workspaceId));
+  const workspace = body.data?.workspaces?.find((item) => item.id === workspaceId);
+  return {
+    exists: Boolean(workspace),
+    latestSeq: Number(workspace?.latestSeq ?? 0),
+  };
 }
 
 export async function getSyncHealth(): Promise<SyncHealth> {
@@ -817,14 +856,36 @@ export async function getSyncStatus(
 ): Promise<SyncStatus> {
   await requireMember(workspaceId, userId);
   const localVersion = await localSchemaVersion();
+  const peerId = userId;
+  const cursor = await getCursor(peerId, workspaceId);
+  const pendingChanges = await localPendingCount(
+    workspaceId,
+    cursor?.lastSentSeq ?? 0,
+  );
 
   let remoteReachable = false;
   let remoteSchemaVersion: number | null = null;
   let remoteError: string | null = null;
+  let remoteLatestSeq: number | null = null;
   try {
-    const response = await remoteFetch("/api/sync/status");
-    const body = (await response.json()) as { data?: { schemaVersion?: number } };
+    const response = await remoteFetch("/api/sync/status", {}, userId);
+    const body = (await response.json()) as {
+      data?: {
+        schemaVersion?: number;
+        workspaces?: Array<{
+          id: string;
+          latestSeq?: number;
+          foreignLatestSeq?: number;
+        }>;
+      };
+    };
     remoteSchemaVersion = body.data?.schemaVersion ?? null;
+    const remoteWorkspace = body.data?.workspaces?.find(
+      (workspace) => workspace.id === workspaceId,
+    );
+    remoteLatestSeq = remoteWorkspace
+      ? Number(remoteWorkspace.foreignLatestSeq ?? remoteWorkspace.latestSeq ?? 0)
+      : null;
     remoteReachable = true;
   } catch (error) {
     remoteError = (error as Error).message;
@@ -836,6 +897,12 @@ export async function getSyncStatus(
     remoteSchemaVersion,
     remoteError,
     lastRuns: await listLocalRuns(workspaceId, userId),
+    pendingChanges,
+    lastSentSeq: cursor?.lastSentSeq ?? 0,
+    lastRemoteSeq: cursor?.lastRemoteSeq ?? 0,
+    remoteLatestSeq,
+    hasRemoteChanges:
+      remoteLatestSeq != null && remoteLatestSeq > (cursor?.lastRemoteSeq ?? 0),
   };
 }
 
@@ -882,47 +949,126 @@ export async function pullWorkspace(
   userId: string,
 ): Promise<SyncPullResult> {
   await requireAdmin(workspaceId, userId);
-  const response = await remoteFetch(
-    `/api/sync/snapshot?workspaceId=${encodeURIComponent(workspaceId)}`,
-  );
-  const body = (await response.json()) as { data?: SyncSnapshot };
-  const snapshot = body.data;
-  if (!snapshot) throw new Error("Server returned an empty snapshot");
-
-  const localVersion = await localSchemaVersion();
-  if (snapshot.schemaVersion !== localVersion) {
+  const peerId = userId;
+  const remote = await remoteWorkspaceInfo(workspaceId);
+  if (!remote.exists) {
     throw new BadRequestException(
-      `Schema version mismatch: server=${snapshot.schemaVersion} local=${localVersion}. Apply migrations on both sides.`,
+      "This workspace is not on the server yet. Push it first.",
     );
   }
 
+  const cursor = await getCursor(peerId, workspaceId);
+
+  if (!cursor) {
+    const response = await remoteFetch(
+      `/api/sync/snapshot?workspaceId=${encodeURIComponent(workspaceId)}`,
+      {},
+      peerId,
+    );
+    const body = (await response.json()) as { data?: SyncSnapshot };
+    const snapshot = body.data;
+    if (!snapshot) throw new Error("Server returned an empty snapshot");
+
+    const localVersion = await localSchemaVersion();
+    if (snapshot.schemaVersion !== localVersion) {
+      throw new BadRequestException(
+        `Schema version mismatch: server=${snapshot.schemaVersion} local=${localVersion}. Apply migrations on both sides.`,
+      );
+    }
+
+    const runId = await startRun(workspaceId, "pull", userId, { mode: "snapshot" });
+    const client = await syncPool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await applySnapshot(client, snapshot, runId, workspaceId);
+      await client.query("COMMIT");
+      await upsertCursor(peerId, workspaceId, 0, snapshot.latestSeq ?? 0);
+      await finishRun(
+        runId,
+        "success",
+        result.applied,
+        result.skipped,
+        result.conflicts,
+        { ...result.details, mode: "snapshot" },
+      );
+      await recomputeProgress(workspaceId);
+      return {
+        runId,
+        applied: result.applied,
+        skipped: result.skipped,
+        conflicts: result.conflicts,
+        details: result.details,
+      };
+    } catch (error) {
+      console.error("[sync] snapshot pull failed:", error);
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      await finishRun(runId, "failed", 0, 0, 0, {}, (error as Error).message);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   const runId = await startRun(workspaceId, "pull", userId, {
-    remoteGeneratedAt: snapshot.generatedAt,
+    mode: "incremental",
+    since: cursor.lastRemoteSeq,
   });
+  let lastRemote = cursor.lastRemoteSeq;
+  let applied = 0;
+  let skipped = 0;
+  let conflicts = 0;
+  let pages = 0;
+  const details: Record<string, { applied: number; skipped: number }> = {};
 
   const client = await syncPool.connect();
   try {
     await client.query("BEGIN");
-    const result = await applySnapshot(client, snapshot, runId, workspaceId);
+    let hasMore = true;
+    while (hasMore) {
+      const response = await remoteFetch(
+        `/api/sync/changes?workspaceId=${encodeURIComponent(workspaceId)}&since=${lastRemote}&limit=500`,
+        {},
+        peerId,
+      );
+      const body = (await response.json()) as { data?: SyncChangesPage };
+      const page = body.data;
+      if (!page) throw new Error("Server returned an empty changes page");
+
+      if (page.changes.length > 0) {
+        const result = await applyLocalChanges(client, page.changes, runId, workspaceId);
+        applied += result.applied;
+        skipped += result.skipped;
+        conflicts += result.conflicts;
+        for (const [key, counts] of Object.entries(result.details)) {
+          const current = details[key] ?? { applied: 0, skipped: 0 };
+          details[key] = {
+            applied: current.applied + counts.applied,
+            skipped: current.skipped + counts.skipped,
+          };
+        }
+        pages += 1;
+      }
+
+      const next = Number(page.nextSeq);
+      hasMore = Boolean(page.hasMore);
+      if (hasMore && next <= lastRemote) break;
+      lastRemote = next;
+    }
     await client.query("COMMIT");
-    await finishRun(
-      runId,
-      "success",
-      result.applied,
-      result.skipped,
-      result.conflicts,
-      result.details,
-    );
-    await recomputeProgress(workspaceId);
-    return {
-      runId,
-      applied: result.applied,
-      skipped: result.skipped,
-      conflicts: result.conflicts,
-      details: result.details,
-    };
+    await upsertCursor(peerId, workspaceId, cursor.lastSentSeq, lastRemote);
+    await finishRun(runId, "success", applied, skipped, conflicts, {
+      ...details,
+      mode: "incremental",
+      pages,
+    });
+    if (applied > 0) await recomputeProgress(workspaceId);
+    return { runId, applied, skipped, conflicts, details };
   } catch (error) {
-    console.error("[sync] pull failed:", error);
+    console.error("[sync] incremental pull failed:", error);
     try {
       await client.query("ROLLBACK");
     } catch {
@@ -940,77 +1086,155 @@ export async function pushWorkspace(
   userId: string,
 ): Promise<SyncPushResult> {
   await requireAdmin(workspaceId, userId);
-  const runId = await startRun(workspaceId, "push", userId, { phase: "checking" });
+  const peerId = userId;
+  const remote = await remoteWorkspaceInfo(workspaceId);
+  const cursor = await getCursor(peerId, workspaceId);
 
-  try {
-    let bootstrapped = false;
-    if (!(await remoteWorkspaceExists(workspaceId))) {
-      const snapshot = await buildLocalSnapshot(workspaceId);
-      await remoteFetch("/api/sync/bootstrap", {
-        method: "POST",
-        body: JSON.stringify(snapshot),
-      });
-      bootstrapped = true;
+  if (!remote.exists || !cursor) {
+    const sentBefore = await localOutboxMax(workspaceId);
+    const snapshot = await buildLocalSnapshot(workspaceId);
+    const runId = await startRun(workspaceId, "push", userId, { mode: "bootstrap" });
+
+    try {
+      const response = await remoteFetch(
+        "/api/sync/bootstrap",
+        { method: "POST", body: JSON.stringify(snapshot) },
+        peerId,
+      );
+      const body = (await response.json()) as {
+        data?: {
+          applied?: number;
+          skipped?: number;
+          conflicts?: number;
+          latestSeq?: number;
+        };
+      };
+      const data = body.data ?? {};
+      await upsertCursor(peerId, workspaceId, sentBefore, 0);
+      const details = {
+        mode: "bootstrap",
+        bootstrapped: true,
+        remoteLatestSeq: Number(data.latestSeq ?? 0),
+      };
+      await finishRun(
+        runId,
+        "success",
+        Number(data.applied ?? 0),
+        Number(data.skipped ?? 0),
+        Number(data.conflicts ?? 0),
+        details,
+      );
+      return {
+        runId,
+        applied: Number(data.applied ?? 0),
+        skipped: Number(data.skipped ?? 0),
+        conflicts: Number(data.conflicts ?? 0),
+        details,
+      };
+    } catch (error) {
+      await finishRun(runId, "failed", 0, 0, 0, {}, (error as Error).message);
+      throw error;
     }
+  }
 
-    const schemaVersion = await localSchemaVersion();
-    const [annotations, rejections, senses] = await Promise.all([
-      syncPool.query(
-        "SELECT * FROM wsd_annotation WHERE workspace_id = $1::uuid AND annotator_id = $2",
-        [workspaceId, userId],
-      ),
-      syncPool.query(
-        "SELECT * FROM wsd_sense_rejection WHERE workspace_id = $1::uuid AND annotator_id = $2",
-        [workspaceId, userId],
-      ),
-      syncPool.query("SELECT * FROM wsd_sense WHERE workspace_id = $1::uuid", [workspaceId]),
-    ]);
-
-    const payload: SyncPushPayload = {
-      schemaVersion,
-      workspaceId,
-      actorId: userId,
-      annotations: annotations.rows as SyncRecord[],
-      rejections: rejections.rows as SyncRecord[],
-      senses: senses.rows as SyncRecord[],
-    };
-
-    const response = await remoteFetch("/api/sync/merge", {
-      method: "POST",
-      body: JSON.stringify(payload),
+  const changes = await listLocalChanges(workspaceId, cursor.lastSentSeq, 500);
+  if (changes.length === 0) {
+    const runId = await startRun(workspaceId, "push", userId, {
+      mode: "incremental",
+      sent: 0,
     });
+    const details = { mode: "incremental", sent: 0 };
+    await finishRun(runId, "success", 0, 0, 0, details);
+    return { runId, applied: 0, skipped: 0, conflicts: 0, details };
+  }
+
+  const schemaVersion = await localSchemaVersion();
+  const runId = await startRun(workspaceId, "push", userId, {
+    mode: "incremental",
+    sent: changes.length,
+  });
+  try {
+    const response = await remoteFetch(
+      "/api/sync/apply",
+      {
+        method: "POST",
+        body: JSON.stringify({ schemaVersion, workspaceId, changes }),
+      },
+      peerId,
+    );
     const body = (await response.json()) as {
       data?: {
-        runId: string;
-        applied: number;
-        skipped: number;
-        conflicts: number;
-        details: Record<string, unknown>;
+        runId?: string;
+        applied?: number;
+        skipped?: number;
+        conflicts?: number;
+        details?: Record<string, unknown>;
+        conflictDetails?: Array<{
+          entity: string;
+          entityId: string;
+          resolution: string;
+        }>;
       };
     };
     const data = body.data;
-    if (!data) throw new Error("Server returned an empty merge result");
+    if (!data) throw new Error("Server returned an empty apply result");
 
-    const details = { ...data.details, remoteRunId: data.runId, bootstrapped };
+    const conflictDetails = data.conflictDetails ?? [];
+    for (const conflict of conflictDetails) {
+      try {
+        await syncPool.query(
+          `INSERT INTO sync_conflicts
+             (id, run_id, workspace_id, entity, entity_id, local_payload, remote_payload, resolution)
+           VALUES ($1, $2, $3, $4, $5, null, null, $6)`,
+          [
+            randomUUID(),
+            runId,
+            workspaceId,
+            conflict.entity,
+            conflict.entityId,
+            conflict.resolution,
+          ],
+        );
+      } catch (error) {
+        console.warn("[sync] could not mirror server conflict locally:", error);
+      }
+    }
+
+    const lastSeq = changes[changes.length - 1]?.seq ?? cursor.lastSentSeq;
+    await upsertCursor(peerId, workspaceId, lastSeq, cursor.lastRemoteSeq);
+    const details = {
+      ...(data.details ?? {}),
+      mode: "incremental",
+      sent: changes.length,
+      remoteRunId: data.runId,
+    };
     await finishRun(
       runId,
       "success",
-      data.applied,
-      data.skipped,
-      data.conflicts,
+      Number(data.applied ?? 0),
+      Number(data.skipped ?? 0),
+      Number(data.conflicts ?? 0),
       details,
     );
-
     return {
       runId,
       remoteRunId: data.runId,
-      applied: data.applied,
-      skipped: data.skipped,
-      conflicts: data.conflicts,
+      applied: Number(data.applied ?? 0),
+      skipped: Number(data.skipped ?? 0),
+      conflicts: Number(data.conflicts ?? 0),
       details,
+      conflictDetails,
     };
   } catch (error) {
     await finishRun(runId, "failed", 0, 0, 0, {}, (error as Error).message);
     throw error;
   }
+}
+
+export async function listSyncConflicts(
+  workspaceId: string,
+  userId: string,
+): Promise<SyncConflict[]> {
+  await requireMember(workspaceId, userId);
+  return listLocalConflicts(workspaceId);
 }

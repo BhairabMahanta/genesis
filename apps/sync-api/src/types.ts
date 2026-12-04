@@ -8,6 +8,8 @@ export interface SyncSnapshot {
   schemaVersion: number;
   workspaceId: string;
   generatedAt: string;
+  /** Outbox head at snapshot time; clients start incremental pulls here. */
+  latestSeq?: number;
   workspace: SyncRecord;
   users: SyncRecord[];
   members: SyncRecord[];
@@ -64,6 +66,35 @@ export interface SyncWorkspaceSummary {
   documentCount: number;
   senseCount: number;
   annotationCount: number;
+  latestSeq: number;
+  foreignLatestSeq: number;
+}
+
+export interface SyncChange {
+  seq: number;
+  workspace_id: string;
+  entity: string;
+  entity_id: string;
+  op: "INSERT" | "UPDATE" | "DELETE";
+  payload: SyncRecord | null;
+  origin: string;
+  changed_at: string;
+}
+
+export interface SyncChangesPage {
+  changes: SyncChange[];
+  nextSeq: number;
+  latestSeq: number;
+  hasMore: boolean;
+}
+
+export interface SyncApplyResult {
+  runId: string;
+  applied: number;
+  skipped: number;
+  conflicts: number;
+  details: Record<string, { applied: number; skipped: number }>;
+  conflictDetails: Array<{ entity: string; entityId: string; resolution: string }>;
 }
 
 export interface SyncStatus {

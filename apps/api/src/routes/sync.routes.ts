@@ -6,6 +6,7 @@ import {
   getSyncHealth,
   getSyncStatus,
   listLocalRuns,
+  listSyncConflicts,
   pullWorkspace,
   pushWorkspace,
 } from "../services/sync.service.js";
@@ -37,6 +38,18 @@ syncRoutes.get(
       c.get("userId"),
     );
     return c.json(success(runs), 200);
+  },
+);
+
+syncRoutes.get(
+  "/workspaces/:workspaceId/sync/conflicts",
+  authMiddleware,
+  async (c) => {
+    const conflicts = await listSyncConflicts(
+      needParam(c, "workspaceId"),
+      c.get("userId"),
+    );
+    return c.json(success(conflicts), 200);
   },
 );
 

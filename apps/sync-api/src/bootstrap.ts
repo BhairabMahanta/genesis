@@ -38,7 +38,8 @@ function dateValue(row: SyncRecord, key: string, fallback: Date): Date {
  */
 export async function bootstrapSnapshot(
   snapshot: SyncSnapshot,
-): Promise<{ applied: number; skipped: number; conflicts: number }> {
+  peer = "local",
+): Promise<{ applied: number; skipped: number; conflicts: number; latestSeq: number }> {
   const schemaVersion = await getSchemaVersion();
   if (snapshot.schemaVersion !== schemaVersion) {
     throw new SyncHttpError(
@@ -55,6 +56,11 @@ export async function bootstrapSnapshot(
   let skipped = 0;
   try {
     await client.query("BEGIN");
+    // Capture bootstrap rows in the outbox under this peer's origin so the
+    // originating client does not pull its own bootstrap back.
+    await client.query("SELECT set_config('app.sync_origin', $1, true)", [
+      `remote:${peer}`,
+    ]);
 
     for (const user of snapshot.users) {
       const id = str(user, "id");
@@ -62,6 +68,27 @@ export async function bootstrapSnapshot(
         skipped++;
         continue;
       }
+
+      const email = str(user, "email");
+      const username = str(user, "username");
+      if (email !== "" || username !== "") {
+        const clash = await client.query(
+          `SELECT id, email, username FROM users
+            WHERE (($1 <> '' AND email = $1) OR ($2 <> '' AND username = $2))
+              AND id <> $3::uuid
+            LIMIT 1`,
+          [email, username, id],
+        );
+        if (clash.rows.length > 0) {
+          throw new SyncHttpError(
+            409,
+            `A server user with email "${email}" or username "${username}" already exists ` +
+              `with a different ID (${clash.rows[0].id}). Rename/remove the existing server user ` +
+              `or use a matching local account before pushing.`,
+          );
+        }
+      }
+
       await client.query(
         `INSERT INTO users
            (id, created_at, created_by, updated_at, updated_by, version,
@@ -382,8 +409,17 @@ export async function bootstrapSnapshot(
       applied++;
     }
 
+    const latest = await client.query<{ latest: string }>(
+      "SELECT COALESCE(MAX(seq), 0)::bigint AS latest FROM sync_outbox WHERE workspace_id = $1::uuid",
+      [snapshot.workspaceId],
+    );
     await client.query("COMMIT");
-    return { applied, skipped, conflicts: 0 };
+    return {
+      applied,
+      skipped,
+      conflicts: 0,
+      latestSeq: Number(latest.rows[0]?.latest ?? 0),
+    };
   } catch (error) {
     try {
       await client.query("ROLLBACK");

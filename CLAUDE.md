@@ -49,7 +49,7 @@ pnpm dev:web        # frontend only
 pnpm db:start       # start the user-owned cluster
 pnpm db:stop        # stop it
 pnpm db:status      # pg_isready
-pnpm db:migrate     # apply V1-V11 with Node + pg (no psql)
+pnpm db:migrate     # apply V1-V12 with Node + pg (no psql)
 pnpm --filter @genesis/api test
 pnpm --filter @genesis/api typecheck
 pnpm --filter @genesis/sync-api typecheck
@@ -90,16 +90,20 @@ No Docker, no compose, no container checks.
 
 - Local: `apps/api` owns the local PostgreSQL and exposes
   `/api/sync/health` plus
-  `/api/workspaces/:id/sync/{status,runs,pull,push}`.
+  `/api/workspaces/:id/sync/{status,runs,conflicts,pull,push}`.
 - Server: `apps/sync-api` owns the server PostgreSQL and exposes
-  `/api/sync/{status,snapshot,merge,bootstrap,runs,conflicts}`.
+  `/api/sync/{status,snapshot,changes,apply,merge,bootstrap,runs,conflicts}`.
 - The local API calls the server API with `SYNC_REMOTE_URL` +
   `SYNC_REMOTE_TOKEN`; the server validates `SYNC_TOKEN`.
 - The browser only calls the local API. The server database is never exposed.
 - First push bootstraps the workspace/users/documents/tokens/senses on the
-  server; later pushes send the local user's annotations/rejections.
-- Pull merges the server snapshot into the local DB (last-write-wins, conflicts
-  logged in `sync_conflicts`).
+  server. After that, PostgreSQL triggers write changed WSD rows
+  (senses/annotations/rejections, including deletes) to `sync_outbox`; pushes
+  and pulls exchange only changes after the per-workspace cursors in
+  `sync_peers`.
+- Pull applies changes with last-write-wins and mirrors conflicts into the local
+  `sync_conflicts` table. The Sync page shows pending/remote counts and the
+  conflict list.
 - The header **Sync** button always calls `/api/sync/health` before opening
   `/sync`. Local DB/API failures show a Retry card; a down proxy shows
   “offline” while Push/Pull still attempt the call and report the exact error.

@@ -6,9 +6,15 @@ import { getSchemaVersion, isDatabaseHealthy } from "./db.js";
 import { buildSnapshot } from "./snapshot.js";
 import { mergePush } from "./merge.js";
 import { bootstrapSnapshot } from "./bootstrap.js";
+import { listChanges } from "./changes.js";
+import { applyChanges } from "./apply.js";
 import { getStatus, listConflicts, listRuns } from "./reports.js";
 import { SyncHttpError } from "./errors.js";
-import { SyncPushPayloadSchema, SyncSnapshotSchema } from "./schemas.js";
+import {
+  SyncApplySchema,
+  SyncPushPayloadSchema,
+  SyncSnapshotSchema,
+} from "./schemas.js";
 
 const app = new Hono();
 
@@ -42,7 +48,10 @@ app.get("/health", async (c) => {
 app.use("/api/sync/*", bearerAuth);
 
 app.get("/api/sync/status", async (c) => {
-  return c.json({ success: true, data: await getStatus() });
+  return c.json({
+    success: true,
+    data: await getStatus(c.req.header("X-Sync-Peer") ?? ""),
+  });
 });
 
 app.get("/api/sync/snapshot", async (c) => {
@@ -51,6 +60,61 @@ app.get("/api/sync/snapshot", async (c) => {
     throw new SyncHttpError(400, "workspaceId is required");
   }
   return c.json({ success: true, data: await buildSnapshot(workspaceId) });
+});
+
+app.get("/api/sync/changes", async (c) => {
+  const workspaceId = c.req.query("workspaceId");
+  if (!workspaceId) {
+    throw new SyncHttpError(400, "workspaceId is required");
+  }
+  const since = Number(c.req.query("since") ?? "0");
+  const limit = Number(c.req.query("limit") ?? "500");
+  const peer = c.req.header("X-Sync-Peer") ?? "";
+  const excludeOrigin = peer === "" ? "" : `remote:${peer}`;
+  return c.json({
+    success: true,
+    data: await listChanges(
+      workspaceId,
+      Number.isFinite(since) ? since : 0,
+      excludeOrigin,
+      Number.isFinite(limit) ? limit : 500,
+    ),
+  });
+});
+
+app.post("/api/sync/apply", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = SyncApplySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        error: "VALIDATION_FAILED",
+        issues: parsed.error.issues,
+      },
+      400,
+    );
+  }
+  const peer = c.req.header("X-Sync-Peer") ?? "local";
+  const changes = parsed.data.changes.map((change) => ({
+    seq: change.seq,
+    workspace_id: change.workspace_id,
+    entity: change.entity,
+    entity_id: change.entity_id,
+    op: change.op,
+    payload: change.payload ?? null,
+    origin: change.origin ?? "local",
+    changed_at: change.changed_at ?? new Date().toISOString(),
+  }));
+  return c.json({
+    success: true,
+    data: await applyChanges(
+      parsed.data.workspaceId,
+      parsed.data.schemaVersion,
+      changes,
+      peer,
+    ),
+  });
 });
 
 app.post("/api/sync/merge", async (c) => {
@@ -83,7 +147,13 @@ app.post("/api/sync/bootstrap", async (c) => {
       400,
     );
   }
-  return c.json({ success: true, data: await bootstrapSnapshot(parsed.data) });
+  return c.json({
+    success: true,
+    data: await bootstrapSnapshot(
+      parsed.data,
+      c.req.header("X-Sync-Peer") ?? "local",
+    ),
+  });
 });
 
 app.get("/api/sync/runs", async (c) => {
