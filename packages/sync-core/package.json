@@ -1,0 +1,17 @@
+{
+  "name": "@genesis/sync-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/pg": "^8.11.10",
+    "typescript": "5.9.3"
+  }
+}

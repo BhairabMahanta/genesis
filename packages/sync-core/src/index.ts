@@ -1,6 +1,29 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import type { SyncChange, SyncRecord } from "./sync.types.js";
+
+export type SyncRecord = Record<string, unknown>;
+
+export interface SyncChange {
+  seq: number;
+  workspace_id: string;
+  entity: string;
+  entity_id: string;
+  op: "INSERT" | "UPDATE" | "DELETE";
+  payload: SyncRecord | null;
+  origin: string;
+  changed_at: string;
+}
+
+export interface SyncConflictDetail {
+  entity: string;
+  entityId: string;
+  resolution: string;
+}
+
+export interface SyncApplyOptions {
+  incomingSide: "local" | "remote";
+  suppressLocalOutbox: boolean;
+}
 
 type ChangeResult =
   | { result: "applied" }
@@ -346,19 +369,21 @@ function entityKey(entity: string): "senses" | "annotations" | "rejections" | nu
   return null;
 }
 
-export interface LocalApplyCounts {
+export interface SyncApplyCounts {
   applied: number;
   skipped: number;
   conflicts: number;
   details: Record<string, { applied: number; skipped: number }>;
+  conflictDetails: SyncConflictDetail[];
 }
 
-export async function applyLocalChanges(
+export async function applySyncChanges(
   client: PoolClient,
   changes: SyncChange[],
   runId: string,
   workspaceId: string,
-): Promise<LocalApplyCounts> {
+  options: SyncApplyOptions,
+): Promise<SyncApplyCounts> {
   const details = {
     senses: { applied: 0, skipped: 0 },
     annotations: { applied: 0, skipped: 0 },
@@ -367,27 +392,46 @@ export async function applyLocalChanges(
   let applied = 0;
   let skipped = 0;
   let conflicts = 0;
+  const conflictDetails: SyncConflictDetail[] = [];
 
-  await client.query("SELECT set_config('app.sync_suppress', 'on', true)");
+  if (options.suppressLocalOutbox) {
+    await client.query("SELECT set_config('app.sync_suppress', 'on', true)");
+  }
+
+  const payloadSide = (change: SyncChange) => ({
+    localPayload: options.incomingSide === "local" ? change.payload : null,
+    remotePayload: options.incomingSide === "remote" ? change.payload : null,
+  });
 
   for (const change of changes) {
     const key = entityKey(change.entity);
     if (!key) {
       conflicts++;
+      conflictDetails.push({
+        entity: change.entity,
+        entityId: change.entity_id,
+        resolution: "skipped: unsupported entity",
+      });
       continue;
     }
     if (change.workspace_id !== workspaceId) {
       skipped++;
       conflicts++;
       details[key].skipped++;
+      const side = payloadSide(change);
+      conflictDetails.push({
+        entity: change.entity,
+        entityId: change.entity_id,
+        resolution: "skipped: workspace mismatch",
+      });
       await recordConflict(
         client,
         runId,
         workspaceId,
         change.entity,
         change.entity_id,
-        null,
-        change.payload,
+        side.localPayload,
+        side.remotePayload,
         "skipped: workspace mismatch",
       );
       continue;
@@ -420,14 +464,20 @@ export async function applyLocalChanges(
         skipped++;
         conflicts++;
         details[key].skipped++;
+        const side = payloadSide(change);
+        conflictDetails.push({
+          entity: change.entity,
+          entityId: change.entity_id,
+          resolution: `skipped: ${result.reason}`,
+        });
         await recordConflict(
           client,
           runId,
           workspaceId,
           change.entity,
           change.entity_id,
-          null,
-          change.payload,
+          side.localPayload,
+          side.remotePayload,
           `skipped: ${result.reason}`,
         );
       }
@@ -435,18 +485,27 @@ export async function applyLocalChanges(
       skipped++;
       conflicts++;
       details[key].skipped++;
+      const side = payloadSide(change);
+      const resolution = `error: ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+      conflictDetails.push({
+        entity: change.entity,
+        entityId: change.entity_id,
+        resolution,
+      });
       await recordConflict(
         client,
         runId,
         workspaceId,
         change.entity,
         change.entity_id,
-        null,
-        change.payload,
-        `error: ${error instanceof Error ? error.message : String(error)}`,
+        side.localPayload,
+        side.remotePayload,
+        resolution,
       );
     }
   }
 
-  return { applied, skipped, conflicts, details };
+  return { applied, skipped, conflicts, details, conflictDetails };
 }

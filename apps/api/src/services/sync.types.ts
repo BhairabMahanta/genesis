@@ -17,15 +17,6 @@ export interface SyncSnapshot {
   rejections: SyncRecord[];
 }
 
-export interface SyncPushPayload {
-  schemaVersion: number;
-  workspaceId: string;
-  actorId: string;
-  annotations: SyncRecord[];
-  rejections: SyncRecord[];
-  senses: SyncRecord[];
-}
-
 export interface SyncRunSummary {
   id: string;
   workspaceId: string | null;

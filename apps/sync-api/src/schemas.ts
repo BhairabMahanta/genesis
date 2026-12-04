@@ -1,14 +1,5 @@
 import { z } from "zod";
 
-export const SyncPushPayloadSchema = z.object({
-  schemaVersion: z.number().int().nonnegative(),
-  workspaceId: z.string().uuid(),
-  actorId: z.string().uuid(),
-  annotations: z.array(z.record(z.unknown())).default([]),
-  rejections: z.array(z.record(z.unknown())).default([]),
-  senses: z.array(z.record(z.unknown())).default([]),
-});
-
 export const SyncSnapshotSchema = z.object({
   schemaVersion: z.number().int().nonnegative(),
   workspaceId: z.string().uuid(),

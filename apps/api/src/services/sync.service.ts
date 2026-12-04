@@ -12,7 +12,7 @@ import {
   upsertCursor,
 } from "../store/sync-db.js";
 import { onWsdAnnotationChanged } from "./document.service.js";
-import { applyLocalChanges } from "./sync-apply.js";
+import { applySyncChanges } from "@genesis/sync-core";
 import { requireAdmin, requireMember } from "./workspace.service.js";
 import type {
   SyncChange,
@@ -1039,7 +1039,13 @@ export async function pullWorkspace(
       if (!page) throw new Error("Server returned an empty changes page");
 
       if (page.changes.length > 0) {
-        const result = await applyLocalChanges(client, page.changes, runId, workspaceId);
+        const result = await applySyncChanges(
+          client,
+          page.changes,
+          runId,
+          workspaceId,
+          { incomingSide: "remote", suppressLocalOutbox: true },
+        );
         applied += result.applied;
         skipped += result.skipped;
         conflicts += result.conflicts;

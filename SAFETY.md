@@ -268,7 +268,6 @@ All endpoints require `Authorization: Bearer $SYNC_TOKEN` except `/health`.
 | GET | `/api/sync/snapshot?workspaceId=...` | full workspace snapshot for pull/bootstrap |
 | GET | `/api/sync/changes?workspaceId=...&since=...` | incremental outbox changes |
 | POST | `/api/sync/apply` | apply incremental inserts/updates/deletes |
-| POST | `/api/sync/merge` | legacy full WSD push |
 | POST | `/api/sync/bootstrap` | first-time workspace/structure upload |
 | GET | `/api/sync/runs?workspaceId=...` | sync history |
 | GET | `/api/sync/conflicts?workspaceId=...` | conflict log |

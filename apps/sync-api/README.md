@@ -30,7 +30,6 @@ All `/api/sync/*` endpoints require `Authorization: Bearer $SYNC_TOKEN`.
 | GET | `/api/sync/snapshot?workspaceId=...` | full workspace snapshot (first bootstrap/clone) |
 | GET | `/api/sync/changes?workspaceId=...&since=...` | incremental outbox changes after a cursor |
 | POST | `/api/sync/apply` | apply incremental changes (inserts/updates/deletes) |
-| POST | `/api/sync/merge` | legacy full WSD push (kept for compatibility) |
 | GET | `/api/sync/runs?workspaceId=...` | sync history |
 | GET | `/api/sync/conflicts?workspaceId=...` | conflict log |
 

@@ -22,27 +22,6 @@ export interface SyncSnapshot {
   rejections: SyncRecord[];
 }
 
-/**
- * Local -> server push. Structure is server-authoritative, so only per-user
- * annotations/rejections and (for admins) senses are pushed.
- */
-export interface SyncPushPayload {
-  schemaVersion: number;
-  workspaceId: string;
-  actorId: string;
-  annotations: SyncRecord[];
-  rejections: SyncRecord[];
-  senses: SyncRecord[];
-}
-
-export interface SyncMergeResult {
-  runId: string;
-  applied: number;
-  skipped: number;
-  conflicts: number;
-  details: Record<string, { applied: number; skipped: number }>;
-}
-
 export interface SyncRunSummary {
   id: string;
   workspaceId: string | null;

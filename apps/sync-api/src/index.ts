@@ -4,17 +4,12 @@ import { bearerAuth } from "./auth.js";
 import { env } from "./env.js";
 import { getSchemaVersion, isDatabaseHealthy } from "./db.js";
 import { buildSnapshot } from "./snapshot.js";
-import { mergePush } from "./merge.js";
 import { bootstrapSnapshot } from "./bootstrap.js";
 import { listChanges } from "./changes.js";
 import { applyChanges } from "./apply.js";
 import { getStatus, listConflicts, listRuns } from "./reports.js";
 import { SyncHttpError } from "./errors.js";
-import {
-  SyncApplySchema,
-  SyncPushPayloadSchema,
-  SyncSnapshotSchema,
-} from "./schemas.js";
+import { SyncApplySchema, SyncSnapshotSchema } from "./schemas.js";
 
 const app = new Hono();
 
@@ -115,23 +110,6 @@ app.post("/api/sync/apply", async (c) => {
       peer,
     ),
   });
-});
-
-app.post("/api/sync/merge", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  const parsed = SyncPushPayloadSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json(
-      {
-        success: false,
-        error: "VALIDATION_FAILED",
-        issues: parsed.error.issues,
-      },
-      400,
-    );
-  }
-  const peer = c.req.header("X-Sync-Peer") ?? "local";
-  return c.json({ success: true, data: await mergePush(parsed.data, peer) });
 });
 
 app.post("/api/sync/bootstrap", async (c) => {
